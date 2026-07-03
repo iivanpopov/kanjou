@@ -1,0 +1,28 @@
+{
+  "name": "@kanjou/config",
+  "version": "0.0.1",
+  "private": false,
+  "license": "Apache-2.0",
+  "author": "rhyei",
+  "repository": "https://github.com/kanjoujs/kanjou.git",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "prepublishOnly": "pnpm build"
+  },
+  "devDependencies": {
+    "tsdown": "catalog:",
+    "typescript": "catalog:"
+  }
+}
