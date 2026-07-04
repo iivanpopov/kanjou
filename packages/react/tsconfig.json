@@ -9,7 +9,10 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "paths": {
+      "#shared/*": ["../../shared/src/*"]
+    },
     "types": ["node"]
   },
-  "include": ["src/**/*", "test/**/*"]
+  "include": ["src/**/*", "test/**/*", "../../shared/src/**/*"]
 }
