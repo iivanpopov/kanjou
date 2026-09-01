@@ -1,0 +1,31 @@
+{
+  "name": "@kanjou/core",
+  "version": "0.2.1",
+  "private": false,
+  "license": "ISC",
+  "author": "Ivan Popov <iivanpopov@proton.me>",
+  "repository": "https://github.com/iivanpopov/kanjou.git",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "prepublishOnly": "pnpm build"
+  },
+  "dependencies": {
+    "messageformat": "catalog:"
+  },
+  "devDependencies": {
+    "tsdown": "catalog:tooling",
+    "typescript": "catalog:tooling"
+  }
+}
