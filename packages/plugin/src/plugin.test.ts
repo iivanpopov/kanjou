@@ -1,7 +1,7 @@
 import type { ConfigInput } from '@kanjou/generator'
 import type { UnpluginBuildContext, UnpluginContext, UnpluginOptions } from 'unplugin'
 
-import { Generator } from '@kanjou/generator'
+import { Generator, KanjouLoadError, readAllLocales } from '@kanjou/generator'
 import * as pluginPkg from '@kanjou/plugin'
 import { KanjouBuildError, KanjouPluginError, kanjouPluginFactory } from '@kanjou/plugin'
 import assert from 'node:assert/strict'
@@ -75,7 +75,7 @@ function createContexts(): TestContextResult {
     error(message) {
       const text = typeof message === 'string' ? message : message.message
       errors.push(text)
-      throw new Error(text)
+      throw message instanceof Error ? message : new Error(text)
     },
     warn() {},
   }
@@ -294,6 +294,11 @@ await it('Should reject removed virtual routes and verify virtual.kanjou.d.ts wi
     )
     const goodResult = await runTscNoEmit(dir)
     assert.equal(goodResult.ok, true, goodResult.output)
+
+    const localesDts = await fs.readFile(path.join(dtsDir, 'locales.kanjou.d.ts'), 'utf-8')
+    assert.doesNotMatch(localesDts, /@kanjou\/plugin/)
+    const virtualDts = await fs.readFile(path.join(dtsDir, 'virtual.kanjou.d.ts'), 'utf-8')
+    assert.match(virtualDts, /declare module 'virtual:kanjou\/locales'/)
 
     await fs.writeFile(
       path.join(dir, 'src', 'bad.ts'),
@@ -724,6 +729,25 @@ await it('Should expose KanjouBuildError without KanjouError and ship zero webpa
   assert.ok(err instanceof KanjouBuildError)
   assert.equal(err instanceof KanjouError, false)
 
+  const pkgJsonRaw = await fs.readFile(
+    path.join(REPO_ROOT, 'packages/plugin/package.json'),
+    'utf-8',
+  )
+  const pkgJson = JSON.parse(pkgJsonRaw) as {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+    exports?: Record<string, unknown>
+  }
+  assert.deepEqual(Object.keys(pkgJson.exports ?? {}), ['.', './vite'])
+  assert.equal('webpack' in (pkgJson.dependencies ?? {}), false)
+  assert.equal('webpack' in (pkgJson.devDependencies ?? {}), false)
+
+  const srcFiles = await fs.readdir(path.join(REPO_ROOT, 'packages/plugin/src'))
+  assert.equal(
+    srcFiles.some((f) => f.includes('webpack')),
+    false,
+  )
+
   const distFiles = await fs.readdir(path.join(REPO_ROOT, 'packages/plugin/dist'))
   assert.equal(
     distFiles.some((f) => f.includes('webpack')),
@@ -733,4 +757,346 @@ await it('Should expose KanjouBuildError without KanjouError and ship zero webpa
     distFiles.some((f) => f.includes('client')),
     false,
   )
+
+  await Promise.all(
+    ['@kanjou/plugin/webpack', '@kanjou/plugin/client', '@kanjou/plugin/client/core'].map(
+      (subpath) =>
+        assert.rejects(
+          async () => {
+            await import(subpath)
+          },
+          (importErr: unknown) => {
+            assert.equal((importErr as { code?: string }).code, 'ERR_PACKAGE_PATH_NOT_EXPORTED')
+            return true
+          },
+        ),
+    ),
+  )
+})
+
+await it('Should enforce ESM-only exports and Node >= 24 engines on @kanjou/plugin', async () => {
+  const pkgJsonRaw = await fs.readFile(
+    path.join(REPO_ROOT, 'packages/plugin/package.json'),
+    'utf-8',
+  )
+  const pkgJson = JSON.parse(pkgJsonRaw) as {
+    type?: string
+    main?: string
+    types?: string
+    engines?: { node?: string }
+    exports?: Record<string, { import?: string; types?: string }>
+  }
+  assert.equal(pkgJson.type, 'module')
+  assert.equal(pkgJson.main, undefined)
+  assert.equal(pkgJson.types, undefined)
+  assert.equal(pkgJson.engines?.node, '>=24')
+  assert.deepEqual(Object.keys(pkgJson.exports ?? {}), ['.', './vite'])
+  assert.equal(pkgJson.exports?.['.']?.import, './dist/index.mjs')
+  assert.equal(pkgJson.exports?.['./vite']?.import, './dist/vite.mjs')
+})
+
+await it('Should omit both locales.kanjou.d.ts and virtual.kanjou.d.ts when dts is false while serving virtual routes', async () => {
+  await withTempDir(async (dir) => {
+    const localesDir = path.join(dir, 'locales')
+    await fs.mkdir(localesDir, { recursive: true })
+    await fs.writeFile(path.join(localesDir, 'en.ts'), 'export default { hi: "Hi" }', 'utf-8')
+
+    const plugin = createPlugin({ target: 'react', localesDir, dts: false })
+    const ctx = createContexts()
+    await callBuildStart(plugin, ctx.buildContext)
+
+    const localesCode = (await callLoad(
+      plugin,
+      ctx.pluginContext,
+      '\0virtual:kanjou/locales',
+    )) as string
+    assert.match(localesCode, /virtual:kanjou\/__internal\/locale\/en/)
+
+    const enCode = (await callLoad(
+      plugin,
+      ctx.pluginContext,
+      '\0virtual:kanjou/__internal/locale/en',
+    )) as string
+    assert.match(enCode, /"Hi"/)
+
+    const generatedExists = await fs
+      .access(path.join(dir, 'generated'))
+      .then(() => true)
+      .catch(() => false)
+    assert.equal(generatedExists, false)
+  })
+})
+
+await it('Should support canonical BCP47 locales and valid namespaces in virtual routes while rejecting non-canonical routes', async () => {
+  await withTempDir(async (dir) => {
+    const localesDir = path.join(dir, 'locales')
+    const dtsDir = path.join(dir, 'generated')
+    await fs.mkdir(path.join(localesDir, 'en-US'), { recursive: true })
+    await fs.writeFile(
+      path.join(localesDir, 'en-US', 'common-ui_1.ts'),
+      'export default { ok: "OK" }',
+      'utf-8',
+    )
+
+    const plugin = createPlugin({
+      target: 'react',
+      baseLocale: 'en-US',
+      localesDir,
+      dts: { outDir: dtsDir },
+    })
+    const ctx = createContexts()
+    await callBuildStart(plugin, ctx.buildContext)
+
+    const nsCode = (await callLoad(
+      plugin,
+      ctx.pluginContext,
+      '\0virtual:kanjou/namespace/common-ui_1',
+    )) as string
+    assert.match(nsCode, /"en-US"/)
+
+    await setupTscProject(dir)
+    await fs.mkdir(path.join(dir, 'src'), { recursive: true })
+    await fs.writeFile(
+      path.join(dir, 'src', 'valid.ts'),
+      `import ns from 'virtual:kanjou/namespace/common-ui_1'\nexport const load = ns['en-US']()\n`,
+      'utf-8',
+    )
+    const tscRes = await runTscNoEmit(dir)
+    assert.equal(tscRes.ok, true, tscRes.output)
+
+    const invalidRoutes = [
+      '\0virtual:kanjou/en-us',
+      '\0virtual:kanjou/namespace/en#frag',
+      '\0virtual:kanjou/namespace/en%20pct',
+      '\0virtual:kanjou/namespace/..',
+    ]
+    await Promise.all(
+      invalidRoutes.map((route) =>
+        assert.rejects(
+          async () => {
+            await callLoad(plugin, ctx.pluginContext, route)
+          },
+          (err: unknown) => {
+            assert.ok(err instanceof KanjouPluginError)
+            assert.ok(err.virtualId?.startsWith('virtual:kanjou/'))
+            return true
+          },
+        ),
+      ),
+    )
+  })
+})
+
+await it('Should invalidate only the edited namespace virtual modules without invalidating sibling namespaces or other locales', async () => {
+  await withTempDir(async (dir) => {
+    const localesDir = path.join(dir, 'locales')
+    const dtsDir = path.join(dir, 'generated')
+    await fs.mkdir(path.join(localesDir, 'en'), { recursive: true })
+    await fs.mkdir(path.join(localesDir, 'uk'), { recursive: true })
+
+    const enAPath = path.join(localesDir, 'en', 'a.ts')
+    const enBPath = path.join(localesDir, 'en', 'b.ts')
+    const ukAPath = path.join(localesDir, 'uk', 'a.ts')
+    await fs.writeFile(enAPath, 'export default { a: "A" }', 'utf-8')
+    await fs.writeFile(enBPath, 'export default { b: "B" }', 'utf-8')
+    await fs.writeFile(ukAPath, 'export default { a: "А" }', 'utf-8')
+
+    const plugin = createPlugin({ target: 'react', localesDir, dts: { outDir: dtsDir } })
+    await callViteConfigResolved(plugin, dir)
+
+    const { graph, modules, invalidatedIds } = createMockModuleGraph()
+    const nsAId = '\0virtual:kanjou/namespace/a'
+    const nsBId = '\0virtual:kanjou/namespace/b'
+    const internalEnAId = '\0virtual:kanjou/__internal/namespace/en/a'
+    const internalEnBId = '\0virtual:kanjou/__internal/namespace/en/b'
+    const internalUkAId = '\0virtual:kanjou/__internal/namespace/uk/a'
+    for (const id of [nsAId, nsBId, internalEnAId, internalEnBId, internalUkAId]) {
+      modules.set(id, createPartialStub<ViteEnvModule>({ id }))
+    }
+
+    const env = createPartialStub<ViteDevEnv>({ moduleGraph: graph })
+    await callViteConfigureServer(plugin, {
+      environments: { client: env, ssr: env },
+      watcher: createMockWatcher(),
+    })
+
+    const ctx = createContexts()
+    await callBuildStart(plugin, ctx.buildContext)
+    await Promise.all(
+      [nsAId, nsBId, internalEnAId, internalEnBId, internalUkAId].map((id) =>
+        callLoad(plugin, ctx.pluginContext, id),
+      ),
+    )
+
+    await fs.writeFile(enAPath, 'export default { a: "A2" }', 'utf-8')
+    await callWatchChange(plugin, ctx.buildContext, enAPath, 'update')
+
+    assert.ok(invalidatedIds.includes(nsAId))
+    assert.ok(invalidatedIds.includes(internalEnAId))
+    assert.equal(invalidatedIds.includes(nsBId), false)
+    assert.equal(invalidatedIds.includes(internalEnBId), false)
+    assert.equal(invalidatedIds.includes(internalUkAId), false)
+
+    invalidatedIds.length = 0
+    const hotUpdate = plugin.vite?.hotUpdate as ViteHotUpdateHook
+    const hmrResult = await hotUpdate.call(
+      createPartialStub<ViteHotUpdateCtx>({ environment: env }),
+      createPartialStub<ViteHotUpdateArg>({ type: 'update', file: enAPath, modules: [] }),
+    )
+    assert.ok(Array.isArray(hmrResult))
+    const hmrIds = new Set(hmrResult.map((m) => m.id))
+    assert.ok(hmrIds.has(nsAId))
+    assert.ok(hmrIds.has(internalEnAId))
+    assert.equal(hmrIds.has(nsBId), false)
+    assert.equal(hmrIds.has(internalEnBId), false)
+    assert.equal(hmrIds.has(internalUkAId), false)
+  })
+})
+
+await it('Should reject invalid namespace filenames during discovery and virtual routing consistently', async () => {
+  await withTempDir(async (dir) => {
+    const localesDir = path.join(dir, 'locales')
+    await fs.mkdir(path.join(localesDir, 'en'), { recursive: true })
+    await fs.writeFile(
+      path.join(localesDir, 'en', 'BadNs.ts'),
+      'export default { a: "A" }',
+      'utf-8',
+    )
+
+    await assert.rejects(
+      async () => {
+        await readAllLocales(localesDir)
+      },
+      (err: unknown) => {
+        assert.ok(err instanceof KanjouLoadError)
+        return true
+      },
+    )
+
+    const plugin = createPlugin({ target: 'react', localesDir, dts: false })
+    const ctx = createContexts()
+    await callBuildStart(plugin, ctx.buildContext)
+
+    await assert.rejects(
+      async () => {
+        await callLoad(plugin, ctx.pluginContext, '\0virtual:kanjou/namespace/BadNs')
+      },
+      (err: unknown) => {
+        assert.ok(err instanceof KanjouPluginError)
+        assert.match(err.message, /virtual:kanjou\/namespace\/BadNs/)
+        return true
+      },
+    )
+  })
+})
+
+await it('Should invalidate and hot-update virtual modules when transitive watchFiles outside localesDir or symlink targets change', async (t) => {
+  await withTempDir(async (dir) => {
+    const localesDir = path.join(dir, 'locales')
+    const sharedDir = path.join(dir, 'shared')
+    const dtsDir = path.join(dir, 'generated')
+    await fs.mkdir(path.join(localesDir, 'en'), { recursive: true })
+    await fs.mkdir(sharedDir, { recursive: true })
+
+    const sharedDep = path.join(sharedDir, 'messages.json')
+    const symlinkTargetA = path.join(sharedDir, 'a-target.ts')
+    const symlinkTargetB = path.join(sharedDir, 'a-target-next.ts')
+    const enALink = path.join(localesDir, 'en', 'a.ts')
+    const enBPath = path.join(localesDir, 'en', 'b.ts')
+
+    await fs.writeFile(sharedDep, JSON.stringify({ hello: 'Hello' }), 'utf-8')
+    await fs.writeFile(symlinkTargetA, 'export default { a: "A1" }', 'utf-8')
+    await fs.writeFile(symlinkTargetB, 'export default { a: "A2" }', 'utf-8')
+    await fs.symlink(symlinkTargetA, enALink, 'file')
+    await fs.writeFile(enBPath, 'export default { b: "B1" }', 'utf-8')
+
+    const virtualDescriptor = Object.getOwnPropertyDescriptor(Generator.prototype, 'virtual')
+    const originalVirtual = virtualDescriptor?.value as Generator['virtual']
+    assert.equal(typeof originalVirtual, 'function')
+    t.mock.method(
+      Generator.prototype,
+      'virtual',
+      async function mockedVirtual(this: Generator, target: string, opts?: { internal?: boolean }) {
+        const res = await originalVirtual.call(this, target, opts)
+        if (!res) return res
+        if (target === '__internal/namespace/en/a' || target === 'namespace/a') {
+          return {
+            ...res,
+            watchFiles: [...res.watchFiles, sharedDep],
+            watchDirs: [sharedDir],
+          }
+        }
+        return res
+      },
+    )
+    const emitDtsSpy = t.mock.method(Generator.prototype, 'emitDts', () => Promise.resolve([]))
+
+    const plugin = createPlugin({ target: 'react', localesDir, dts: { outDir: dtsDir } })
+    await callViteConfigResolved(plugin, dir)
+
+    const { graph, modules, invalidatedIds } = createMockModuleGraph()
+    const nsAId = '\0virtual:kanjou/namespace/a'
+    const nsBId = '\0virtual:kanjou/namespace/b'
+    const internalEnAId = '\0virtual:kanjou/__internal/namespace/en/a'
+    const internalEnBId = '\0virtual:kanjou/__internal/namespace/en/b'
+    for (const id of [nsAId, nsBId, internalEnAId, internalEnBId]) {
+      modules.set(id, createPartialStub<ViteEnvModule>({ id }))
+    }
+
+    const watcherAdded: string[] = []
+    const env = createPartialStub<ViteDevEnv>({ moduleGraph: graph })
+    await callViteConfigureServer(plugin, {
+      environments: { client: env, ssr: env },
+      watcher: createMockWatcher(watcherAdded),
+    })
+
+    const ctx = createContexts()
+    await callBuildStart(plugin, ctx.buildContext)
+    await Promise.all(
+      [nsAId, nsBId, internalEnAId, internalEnBId].map((id) =>
+        callLoad(plugin, ctx.pluginContext, id),
+      ),
+    )
+
+    const realTargetA = await fs.realpath(symlinkTargetA)
+    assert.ok(ctx.watchedFiles.has(path.resolve(enALink)))
+    assert.ok(ctx.watchedFiles.has(realTargetA))
+    assert.ok(ctx.watchedFiles.has(path.resolve(sharedDep)))
+
+    emitDtsSpy.mock.resetCalls()
+    invalidatedIds.length = 0
+    await fs.writeFile(sharedDep, JSON.stringify({ hello: 'Updated' }), 'utf-8')
+    await callWatchChange(plugin, ctx.buildContext, sharedDep, 'update')
+
+    assert.ok(invalidatedIds.includes(nsAId))
+    assert.ok(invalidatedIds.includes(internalEnAId))
+    assert.equal(invalidatedIds.includes(nsBId), false)
+    assert.equal(invalidatedIds.includes(internalEnBId), false)
+    assert.equal(emitDtsSpy.mock.callCount(), 1)
+
+    const hotUpdate = plugin.vite?.hotUpdate as ViteHotUpdateHook
+    const depHmr = await hotUpdate.call(
+      createPartialStub<ViteHotUpdateCtx>({ environment: env }),
+      createPartialStub<ViteHotUpdateArg>({ type: 'update', file: sharedDep, modules: [] }),
+    )
+    assert.ok(Array.isArray(depHmr))
+    assert.ok(depHmr.some((m) => m.id === internalEnAId))
+    assert.equal(
+      depHmr.some((m) => m.id === nsBId),
+      false,
+    )
+
+    invalidatedIds.length = 0
+    await callWatchChange(plugin, ctx.buildContext, realTargetA, 'update')
+    assert.ok(invalidatedIds.includes(nsAId))
+    assert.ok(invalidatedIds.includes(internalEnAId))
+    assert.equal(invalidatedIds.includes(nsBId), false)
+
+    await fs.unlink(enALink)
+    await fs.symlink(symlinkTargetB, enALink, 'file')
+    invalidatedIds.length = 0
+    await callWatchChange(plugin, ctx.buildContext, enALink, 'update')
+    assert.ok(invalidatedIds.includes(nsAId))
+    assert.ok(invalidatedIds.includes(internalEnAId))
+  })
 })
