@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createElement } from 'react'
+import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import type { TranslateProviderProps } from '../dist/index.mjs'
@@ -134,26 +134,47 @@ await describe('formatRich and t.rich()', async () => {
       },
       { type: 'text', value: 'Fallback' },
       { type: 'markup', kind: 'close', name: 'unregistered' },
+      {
+        type: 'markup',
+        kind: 'open',
+        name: 'explicitFrag',
+        options: { secret: 'ignored' },
+      },
+      { type: 'text', value: 'Frag' },
+      { type: 'markup', kind: 'close', name: 'explicitFrag' },
     ]
 
-    const html = renderToStaticMarkup(
-      createElement(
-        'main',
-        null,
-        formatRich(parts, [
-          {
-            card: CustomOpen,
-            badge: CustomStandalone,
-            plain: CustomNoOpts,
-            plainBadge: CustomStandalone,
-          },
-        ]),
-      ),
-    )
+    const errors: unknown[] = []
+    const origError = console.error
+    console.error = (...args: unknown[]) => {
+      errors.push(args)
+    }
 
+    let html = ''
+    try {
+      html = renderToStaticMarkup(
+        createElement(
+          'main',
+          null,
+          formatRich(parts, [
+            {
+              card: CustomOpen,
+              badge: CustomStandalone,
+              plain: CustomNoOpts,
+              plainBadge: CustomStandalone,
+              explicitFrag: Fragment,
+            },
+          ]),
+        ),
+      )
+    } finally {
+      console.error = origError
+    }
+
+    assert.equal(errors.length, 0)
     assert.equal(
       html,
-      '<main><div class="open-card">Real child</div><hr class="badge"/><em>No options</em><hr class="badge"/>Fallback</main>',
+      '<main><div class="open-card">Real child</div><hr class="badge"/><em>No options</em><hr class="badge"/>FallbackFrag</main>',
     )
     assert.equal(openSeen.length, 1)
     assert.deepEqual(openSeen[0]?.options, {

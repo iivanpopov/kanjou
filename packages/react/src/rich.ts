@@ -98,7 +98,7 @@ function consume(
       if (kind === 'standalone') {
         if (render) {
           const props =
-            typeof render !== 'string' && part.options !== undefined
+            typeof render !== 'string' && render !== Fragment && part.options !== undefined
               ? { options: part.options, key: index }
               : { key: index }
           nodes.push(createElement(render, props))
@@ -118,7 +118,7 @@ function consume(
 
       const _children = toNode(children)
       const props =
-        render && typeof render !== 'string' && part.options !== undefined
+        render && typeof render !== 'string' && render !== Fragment && part.options !== undefined
           ? { options: part.options, key: index }
           : { key: index }
       nodes.push(createElement(render ?? Fragment, props, _children))

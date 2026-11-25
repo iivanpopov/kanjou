@@ -56,6 +56,30 @@ function mergeRecord<T extends object>(parent?: T, child?: T): T | undefined {
   return { ...parent, ...child }
 }
 
+function mergeComponents(parent?: Components, child?: Components): Components | undefined {
+  if (!parent) return child
+  if (!child) return parent
+
+  const merged = Object.create(null) as Components
+  for (const key of Object.keys(parent)) {
+    Object.defineProperty(merged, key.normalize('NFC'), {
+      value: parent[key],
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  }
+  for (const key of Object.keys(child)) {
+    Object.defineProperty(merged, key.normalize('NFC'), {
+      value: child[key],
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  }
+  return merged
+}
+
 export function TranslateProvider({
   children,
   functions,
@@ -95,7 +119,7 @@ export function TranslateProvider({
     [parentFunctions, functions],
   )
   const mergedComponents = useMemo(
-    () => mergeRecord(parentComponents, components),
+    () => mergeComponents(parentComponents, components),
     [parentComponents, components],
   )
 

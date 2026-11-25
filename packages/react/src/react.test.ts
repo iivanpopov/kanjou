@@ -21,7 +21,7 @@ import { act, createElement } from 'react'
 import { createRoot, hydrateRoot } from 'react-dom/client'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 
-import type { ReactTranslate, TranslateProviderProps } from '../dist/index.mjs'
+import type { Components, ReactTranslate, TranslateProviderProps } from '../dist/index.mjs'
 
 import * as reactEntry from '../dist/index.mjs'
 import {
@@ -836,5 +836,159 @@ await describe('TranslateProvider and useTranslate', async () => {
 
     const emptyVal: MessageValue = { type: 'text', value: '' }
     assert.equal(emptyVal.type, 'text')
+  })
+
+  await it('Should override parent NFC and NFD components across nested TranslateProviders and handle prototype-safe component keys', () => {
+    const store = createMessageStore()
+    store.set('en', {
+      nfcAndNfd: {
+        parts: () => [
+          { type: 'markup', kind: 'open', name: 'caf\u00e9' },
+          { type: 'text', value: 'A' },
+          { type: 'markup', kind: 'close', name: 'caf\u00e9' },
+          { type: 'markup', kind: 'open', name: 'cafe\u0301' },
+          { type: 'text', value: 'B' },
+          { type: 'markup', kind: 'close', name: 'cafe\u0301' },
+          { type: 'markup', kind: 'open', name: 'em' },
+          { type: 'text', value: 'C' },
+          { type: 'markup', kind: 'close', name: 'em' },
+        ],
+      },
+      protoTags: {
+        parts: () => [
+          { type: 'markup', kind: 'open', name: '__proto__' },
+          { type: 'text', value: 'P' },
+          { type: 'markup', kind: 'close', name: '__proto__' },
+          { type: 'markup', kind: 'open', name: 'toString' },
+          { type: 'text', value: 'T' },
+          { type: 'markup', kind: 'close', name: 'toString' },
+          { type: 'markup', kind: 'open', name: 'constructor' },
+          { type: 'text', value: 'K' },
+          { type: 'markup', kind: 'close', name: 'constructor' },
+        ],
+      },
+    })
+
+    function ParentCafe(props: { children?: ReactNode }) {
+      return createElement('div', { 'data-owner': 'parent' }, props.children)
+    }
+
+    function ChildCafe(props: { children?: ReactNode }) {
+      return createElement('span', { 'data-owner': 'child' }, props.children)
+    }
+
+    function ParentProto(props: { children?: ReactNode }) {
+      return createElement('b', { 'data-owner': 'parent-proto' }, props.children)
+    }
+
+    function ChildProto(props: { children?: ReactNode }) {
+      return createElement('i', { 'data-owner': 'child-proto' }, props.children)
+    }
+
+    function Consumer(props: { id: 'nfcAndNfd' | 'protoTags' }) {
+      const t = useTranslate()
+      return createElement('article', null, t.rich(props.id))
+    }
+
+    const parentProtoComponents: Components = { em: 'em' }
+    Object.defineProperty(parentProtoComponents, '__proto__', {
+      value: ParentProto,
+      enumerable: true,
+      configurable: true,
+    })
+    Object.defineProperty(parentProtoComponents, 'toString', {
+      value: ParentProto,
+      enumerable: true,
+      configurable: true,
+    })
+
+    const childProtoComponents: Components = { constructor: ChildProto }
+    Object.defineProperty(childProtoComponents, '__proto__', {
+      value: ChildProto,
+      enumerable: true,
+      configurable: true,
+    })
+    Object.defineProperty(childProtoComponents, 'toString', {
+      value: ChildProto,
+      enumerable: true,
+      configurable: true,
+    })
+
+    const nfcOverriddenByNfdHtml = renderToStaticMarkup(
+      providerElement(
+        { locale: 'en', store, components: { 'caf\u00e9': ParentCafe, 'em': 'em' } },
+        providerElement(
+          { components: { 'cafe\u0301': ChildCafe } },
+          createElement(Consumer, { id: 'nfcAndNfd' }),
+        ),
+      ),
+    )
+    assert.equal(
+      nfcOverriddenByNfdHtml,
+      '<article><span data-owner="child">A</span><span data-owner="child">B</span><em>C</em></article>',
+    )
+
+    const nfdOverriddenByNfcHtml = renderToStaticMarkup(
+      providerElement(
+        { locale: 'en', store, components: { 'cafe\u0301': ParentCafe, 'em': 'em' } },
+        providerElement(
+          { components: { 'caf\u00e9': ChildCafe } },
+          createElement(Consumer, { id: 'nfcAndNfd' }),
+        ),
+      ),
+    )
+    assert.equal(
+      nfdOverriddenByNfcHtml,
+      '<article><span data-owner="child">A</span><span data-owner="child">B</span><em>C</em></article>',
+    )
+
+    const singleAndEmptyParentHtml = renderToStaticMarkup(
+      createElement(
+        'section',
+        null,
+        providerElement(
+          { locale: 'en', store, components: { 'cafe\u0301': ChildCafe } },
+          createElement(Consumer, { id: 'nfcAndNfd' }),
+        ),
+        providerElement(
+          { locale: 'en', store, components: {} },
+          providerElement(
+            { components: { 'cafe\u0301': ChildCafe } },
+            createElement(Consumer, { id: 'nfcAndNfd' }),
+          ),
+        ),
+        providerElement(
+          { locale: 'en', store, components: { 'cafe\u0301': ParentCafe } },
+          providerElement({ components: {} }, createElement(Consumer, { id: 'nfcAndNfd' })),
+        ),
+      ),
+    )
+    assert.equal(
+      singleAndEmptyParentHtml,
+      '<section><article><span data-owner="child">A</span><span data-owner="child">B</span>C</article><article><span data-owner="child">A</span><span data-owner="child">B</span>C</article><article><div data-owner="parent">A</div><div data-owner="parent">B</div>C</article></section>',
+    )
+
+    const protoHtml = renderToStaticMarkup(
+      providerElement(
+        { locale: 'en', store, components: parentProtoComponents },
+        createElement(
+          'div',
+          null,
+          providerElement(
+            { components: { em: 'strong' } },
+            createElement(Consumer, { id: 'protoTags' }),
+          ),
+          providerElement(
+            { components: childProtoComponents },
+            createElement(Consumer, { id: 'protoTags' }),
+          ),
+        ),
+      ),
+    )
+    assert.equal(
+      protoHtml,
+      '<div><article><b data-owner="parent-proto">P</b><b data-owner="parent-proto">T</b>K</article><article><i data-owner="child-proto">P</i><i data-owner="child-proto">T</i><i data-owner="child-proto">K</i></article></div>',
+    )
+    assert.equal(typeof ({} as Record<string, unknown>).toString, 'function')
   })
 })
