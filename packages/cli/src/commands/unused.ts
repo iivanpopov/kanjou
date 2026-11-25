@@ -5,7 +5,13 @@ import type {
   SourceFile,
   TemplateExpression,
 } from 'typescript/unstable/ast'
-import type { Checker, Symbol as TsSymbol, Type } from 'typescript/unstable/sync'
+import type {
+  Checker,
+  Project,
+  Signature,
+  Symbol as TsSymbol,
+  Type,
+} from 'typescript/unstable/sync'
 
 import { compareStrings, getConfig, loadMergedLocale, readAllLocales } from '@kanjou/generator'
 import consola from 'consola'
@@ -15,16 +21,23 @@ import path from 'node:path'
 import {
   isAsExpression,
   isCallExpression,
+  isCallSignatureDeclaration,
+  isFunctionDeclaration,
+  isFunctionTypeNode,
   isIdentifier,
   isImportDeclaration,
   isImportSpecifier,
+  isInterfaceDeclaration,
+  isMethodSignatureDeclaration,
   isNamedImports,
   isNamespaceImport,
   isNonNullExpression,
   isNoSubstitutionTemplateLiteral,
   isParenthesizedExpression,
   isPropertyAccessExpression,
+  isPropertySignatureDeclaration,
   isSatisfiesExpression,
+  isSpreadElement,
   isStringLiteral,
   isTemplateExpression,
   isVariableDeclaration,
@@ -97,16 +110,134 @@ function isNamedOrNamespaceCall(
   return false
 }
 
+const KANJOU_TRANSLATE_INTERFACES = new Set(['Translate', 'TranslateParts', 'FormatRich'])
+
+function isKanjouPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/')
+  return (
+    normalized.includes('/@kanjou/core/') ||
+    normalized.includes('/@kanjou/react/') ||
+    normalized.includes('/packages/core/') ||
+    normalized.includes('/packages/react/')
+  )
+}
+
 function isKanjouDeclaration(symbol: TsSymbol): boolean {
-  return symbol.declarations.some((decl) => {
-    const normalized = decl.path.replace(/\\/g, '/')
-    return (
-      normalized.includes('/@kanjou/core/') ||
-      normalized.includes('/@kanjou/react/') ||
-      normalized.includes('/packages/core/') ||
-      normalized.includes('/packages/react/')
-    )
-  })
+  return symbol.declarations.some((decl) => isKanjouPath(decl.path))
+}
+
+function classifyKanjouDeclarationNode(declNode: Node): number | null {
+  if (isCallSignatureDeclaration(declNode)) {
+    const parent = declNode.parent
+    if (
+      parent &&
+      isInterfaceDeclaration(parent) &&
+      KANJOU_TRANSLATE_INTERFACES.has(parent.name.text)
+    ) {
+      return 0
+    }
+    return null
+  }
+
+  if (isMethodSignatureDeclaration(declNode)) {
+    if (
+      isIdentifier(declNode.name) &&
+      declNode.name.text === 'unsafe' &&
+      declNode.parent &&
+      isInterfaceDeclaration(declNode.parent) &&
+      KANJOU_TRANSLATE_INTERFACES.has(declNode.parent.name.text)
+    ) {
+      return 0
+    }
+    return null
+  }
+
+  if (isFunctionTypeNode(declNode)) {
+    const propNode = declNode.parent
+    if (
+      propNode &&
+      isPropertySignatureDeclaration(propNode) &&
+      isIdentifier(propNode.name) &&
+      propNode.name.text === 'unsafe' &&
+      propNode.parent &&
+      isInterfaceDeclaration(propNode.parent) &&
+      KANJOU_TRANSLATE_INTERFACES.has(propNode.parent.name.text)
+    ) {
+      return 0
+    }
+    return null
+  }
+
+  if (
+    isFunctionDeclaration(declNode) &&
+    declNode.name &&
+    isIdentifier(declNode.name) &&
+    FORMATTER_FUNCTIONS.has(declNode.name.text)
+  ) {
+    return 2
+  }
+
+  return null
+}
+
+function getIdParameterIndex(sig: Signature, defaultIndex: number): number {
+  const params = sig.getParameters()
+  for (let i = 0; i < params.length; i++) {
+    if (params[i]?.name === 'id') {
+      return i
+    }
+  }
+  return defaultIndex
+}
+
+function extractKeyArgFromCall(call: CallExpression, keyIndex: number): Node | undefined {
+  for (let i = 0; i <= keyIndex && i < call.arguments.length; i++) {
+    const arg = call.arguments[i]
+    if (arg && isSpreadElement(arg)) {
+      return arg
+    }
+  }
+  return call.arguments[keyIndex]
+}
+
+type SignatureResolution =
+  | { kind: 'kanjou'; keyArg: Node | undefined }
+  | { kind: 'non-kanjou' }
+  | { kind: 'unresolved' }
+
+function resolveKanjouCallBySignature(
+  call: CallExpression,
+  project: Project,
+  checker: Checker,
+  declCache: Map<string, number | null>,
+): SignatureResolution {
+  const sig = checker.getResolvedSignature(call)
+  const decl = sig?.declaration
+  if (!decl) {
+    return { kind: 'unresolved' }
+  }
+
+  if (!isKanjouPath(decl.path)) {
+    return { kind: 'non-kanjou' }
+  }
+
+  const cacheKey = `${decl.path}:${decl.index}`
+  let defaultIndex = declCache.get(cacheKey)
+  if (defaultIndex === undefined) {
+    const declNode = decl.resolve(project)
+    defaultIndex = declNode ? classifyKanjouDeclarationNode(declNode) : null
+    declCache.set(cacheKey, defaultIndex)
+  }
+
+  if (defaultIndex === null) {
+    return { kind: 'non-kanjou' }
+  }
+
+  const keyIndex = getIdParameterIndex(sig, defaultIndex)
+  return {
+    kind: 'kanjou',
+    keyArg: extractKeyArgFromCall(call, keyIndex),
+  }
 }
 
 function unwrapAliasedSymbol(symbol: TsSymbol, checker: Checker): TsSymbol {
@@ -461,10 +592,11 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
     }
 
     const projectDiagnostics: string[] = []
-    const projectFiles: { checker: Checker; files: SourceFile[] }[] = []
+    const projectFiles: { project: Project; checker: Checker; files: SourceFile[] }[] = []
     let totalSourceFiles = 0
 
-    for (const { configFileName, program, checker } of loadedProjects) {
+    for (const project of loadedProjects) {
+      const { configFileName, program, checker } = project
       const diagnostics = [
         ...program.getConfigFileParsingDiagnostics(),
         ...program.getProgramDiagnostics(),
@@ -483,7 +615,7 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
         }
       }
       totalSourceFiles += files.length
-      projectFiles.push({ checker, files })
+      projectFiles.push({ project, checker, files })
     }
 
     if (projectDiagnostics.length > 0) {
@@ -501,17 +633,21 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
     }
 
     const incompleteDiagnostics: string[] = []
+    const seenIncomplete = new Set<string>()
 
     function recordIncomplete(file: SourceFile, node: Node, typeText?: string) {
       const start = node.getStart(file)
       const { line, character } = file.getLineAndCharacterOfPosition(start)
       const typeSuffix = typeText ? ` (type: ${typeText})` : ''
-      incompleteDiagnostics.push(
-        `${file.fileName}:${line + 1}:${character + 1} - dynamic translation key has unbounded or unresolvable type${typeSuffix}`,
-      )
+      const message = `${file.fileName}:${line + 1}:${character + 1} - dynamic translation key has unbounded or unresolvable type${typeSuffix}`
+      if (!seenIncomplete.has(message)) {
+        seenIncomplete.add(message)
+        incompleteDiagnostics.push(message)
+      }
     }
 
-    for (const { checker, files } of projectFiles) {
+    for (const { project, checker, files } of projectFiles) {
+      const declCache = new Map<string, number | null>()
       const fileAliases = new Map<SourceFile, FileKanjouAliases>()
       const factoryDeclNodes: Node[] = []
       const factoryNames = new Set<string>()
@@ -679,75 +815,85 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
 
         function collectCalls(node: Node, aliases: FileKanjouAliases, owningFile: SourceFile) {
           if (isCallExpression(node)) {
-            let expression: Node = node.expression
-            let hadTranslatorMethod = false
-            while (
-              isPropertyAccessExpression(expression) &&
-              (expression.name.text === 'rich' ||
-                expression.name.text === 'unsafe' ||
-                expression.name.text === 'parts')
-            ) {
-              hadTranslatorMethod = true
-              expression = expression.expression
-            }
-
-            const unwrappedExpr = unwrapExpression(expression)
-            const firstArg = node.arguments[0]
-
-            if (
-              firstArg &&
-              ((isIdentifier(unwrappedExpr) && translatorNames.has(unwrappedExpr.text)) ||
-                (isPropertyAccessExpression(unwrappedExpr) &&
-                  translatorNames.has(unwrappedExpr.name.text)))
-            ) {
-              candidateTranslatorExprs.push(unwrappedExpr)
-              candidateTranslatorKeys.push({ node: firstArg, file: owningFile })
-            } else if (isCallExpression(unwrappedExpr) && firstArg) {
-              const innerCallee = unwrapExpression(unwrappedExpr.expression)
-              if (
-                isNamedOrNamespaceCall(
-                  innerCallee,
-                  aliases.factories,
-                  aliases.namespaces,
-                  TRANSLATOR_FACTORIES,
-                )
+            const resolution = resolveKanjouCallBySignature(node, project, checker, declCache)
+            if (resolution.kind === 'kanjou') {
+              if (resolution.keyArg) {
+                directKeys.push({ node: resolution.keyArg, file: owningFile })
+              }
+            } else if (resolution.kind === 'unresolved') {
+              let expression: Node = node.expression
+              let hadTranslatorMethod = false
+              while (
+                isPropertyAccessExpression(expression) &&
+                (expression.name.text === 'rich' ||
+                  expression.name.text === 'unsafe' ||
+                  expression.name.text === 'parts')
               ) {
-                directKeys.push({ node: firstArg, file: owningFile })
-              } else if (isCallExpression(innerCallee)) {
-                const baseCallee = unwrapExpression(innerCallee.expression)
+                hadTranslatorMethod = true
+                expression = expression.expression
+              }
+
+              const unwrappedExpr = unwrapExpression(expression)
+              const firstArg = node.arguments[0]
+
+              if (
+                firstArg &&
+                ((isIdentifier(unwrappedExpr) && translatorNames.has(unwrappedExpr.text)) ||
+                  (isPropertyAccessExpression(unwrappedExpr) &&
+                    translatorNames.has(unwrappedExpr.name.text)))
+              ) {
+                candidateTranslatorExprs.push(unwrappedExpr)
+                candidateTranslatorKeys.push({ node: firstArg, file: owningFile })
+              } else if (isCallExpression(unwrappedExpr) && firstArg) {
+                const innerCallee = unwrapExpression(unwrappedExpr.expression)
                 if (
                   isNamedOrNamespaceCall(
-                    baseCallee,
-                    aliases.defineTranslates,
+                    innerCallee,
+                    aliases.factories,
                     aliases.namespaces,
-                    new Set([DEFINE_TRANSLATE]),
+                    TRANSLATOR_FACTORIES,
                   )
                 ) {
                   directKeys.push({ node: firstArg, file: owningFile })
-                } else if (isIdentifier(baseCallee) || isPropertyAccessExpression(baseCallee)) {
-                  candidateDefineCallees.push(baseCallee)
-                  candidateDefineKeys.push({ node: firstArg, file: owningFile })
+                } else if (isCallExpression(innerCallee)) {
+                  const baseCallee = unwrapExpression(innerCallee.expression)
+                  if (
+                    isNamedOrNamespaceCall(
+                      baseCallee,
+                      aliases.defineTranslates,
+                      aliases.namespaces,
+                      new Set([DEFINE_TRANSLATE]),
+                    )
+                  ) {
+                    directKeys.push({ node: firstArg, file: owningFile })
+                  } else if (isIdentifier(baseCallee) || isPropertyAccessExpression(baseCallee)) {
+                    candidateDefineCallees.push(baseCallee)
+                    candidateDefineKeys.push({ node: firstArg, file: owningFile })
+                  }
+                } else if (isIdentifier(innerCallee) || isPropertyAccessExpression(innerCallee)) {
+                  candidateInlineCallees.push(innerCallee)
+                  candidateInlineKeys.push({ node: firstArg, file: owningFile })
                 }
-              } else if (isIdentifier(innerCallee) || isPropertyAccessExpression(innerCallee)) {
-                candidateInlineCallees.push(innerCallee)
-                candidateInlineKeys.push({ node: firstArg, file: owningFile })
-              }
-            } else if (
-              !hadTranslatorMethod &&
-              (node.arguments.length === 1 || node.arguments.length >= 3)
-            ) {
-              if (
-                isNamedOrNamespaceCall(
-                  unwrappedExpr,
-                  aliases.formatters,
-                  aliases.namespaces,
-                  FORMATTER_FUNCTIONS,
-                )
+              } else if (
+                !hadTranslatorMethod &&
+                (node.arguments.length === 1 || node.arguments.length >= 3)
               ) {
-                directFormatterCalls.push({ call: node, file: owningFile })
-              } else if (isIdentifier(unwrappedExpr) || isPropertyAccessExpression(unwrappedExpr)) {
-                candidateFormatterCallees.push(unwrappedExpr)
-                candidateFormatterCalls.push({ call: node, file: owningFile })
+                if (
+                  isNamedOrNamespaceCall(
+                    unwrappedExpr,
+                    aliases.formatters,
+                    aliases.namespaces,
+                    FORMATTER_FUNCTIONS,
+                  )
+                ) {
+                  directFormatterCalls.push({ call: node, file: owningFile })
+                } else if (
+                  isIdentifier(unwrappedExpr) ||
+                  isPropertyAccessExpression(unwrappedExpr)
+                ) {
+                  candidateFormatterCallees.push(unwrappedExpr)
+                  candidateFormatterCalls.push({ call: node, file: owningFile })
+                }
               }
             }
           }
