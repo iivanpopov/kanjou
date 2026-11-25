@@ -16,18 +16,8 @@ import { createLiveTranslate } from './live-translate'
 export * from './errors'
 export type { FormatRich, FormatRichOptions, ReactTranslate } from './enrich'
 export type { Components } from './rich'
-export { createMessageStore, KanjouError, KanjouFormatError }
-export type {
-  BidiDirection,
-  BidiIsolation,
-  KanjouFormatErrorDetails,
-  Locale,
-  Message,
-  MessageFormatOptions,
-  MessageStore,
-  MessageStoreSetOptions,
-  TranslateCache,
-} from '@kanjou/core'
+export { createMessageStore, createTranslateCache, KanjouError, KanjouFormatError }
+export type * from '@kanjou/core'
 
 export interface ReactDefineTranslateConfig {
   components?: Components | undefined

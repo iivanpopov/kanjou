@@ -10,6 +10,14 @@ export interface FormatRichContextOptions {
   readonly bidiIsolation?: BidiIsolation | undefined
 }
 
+function resolvePartDirection(part: MessagePart): BidiDirection | undefined {
+  if ('dir' in part && part.dir !== undefined) return part.dir
+  if ('locale' in part && typeof part.locale === 'string' && part.locale !== '') {
+    return getLocaleDirection(part.locale)
+  }
+  return undefined
+}
+
 function toText(
   part: MessagePart,
   messageDir: BidiDirection,
@@ -28,14 +36,11 @@ function toText(
     text = String(part.value)
   }
 
-  if (
-    part.type !== 'text' &&
-    part.type !== 'markup' &&
-    bidiIsolation !== 'none' &&
-    'dir' in part &&
-    part.dir !== undefined
-  ) {
-    return isolateBidi(text, part.dir, messageDir)
+  if (part.type !== 'text' && part.type !== 'markup' && bidiIsolation !== 'none' && text !== '') {
+    const partDir = resolvePartDirection(part)
+    if (partDir !== undefined) {
+      return isolateBidi(text, partDir, messageDir)
+    }
   }
   return text
 }
@@ -93,7 +98,9 @@ function consume(
       if (kind === 'standalone') {
         if (render) {
           const props =
-            typeof render === 'string' ? { key: index } : { options: part.options, key: index }
+            typeof render !== 'string' && part.options !== undefined
+              ? { options: part.options, key: index }
+              : { key: index }
           nodes.push(createElement(render, props))
         }
         index++
@@ -111,9 +118,9 @@ function consume(
 
       const _children = toNode(children)
       const props =
-        !render || typeof render === 'string'
-          ? { key: index }
-          : { options: part.options, key: index }
+        render && typeof render !== 'string' && part.options !== undefined
+          ? { options: part.options, key: index }
+          : { key: index }
       nodes.push(createElement(render ?? Fragment, props, _children))
 
       index = next

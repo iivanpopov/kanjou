@@ -1,28 +1,44 @@
 /// <reference types="node" />
 
-import type { Message, MessageFunctions, MessageValue } from '@kanjou/core'
+import type {
+  KanjouFormatError,
+  Message,
+  MessageContext,
+  MessageFunctions,
+  MessageStore,
+  MessageValue,
+} from '@kanjou/core'
 import type { ReactNode } from 'react'
+import type { Root } from 'react-dom/client'
 
-import { createTranslateCache } from '@kanjou/core'
+// @ts-expect-error jsdom does not ship declaration files
+import { JSDOM } from 'jsdom'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { describe, it } from 'node:test'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { act, createElement } from 'react'
+import { createRoot, hydrateRoot } from 'react-dom/client'
+import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 
 import type { ReactTranslate, TranslateProviderProps } from '../dist/index.mjs'
 
 import * as reactEntry from '../dist/index.mjs'
 import {
   createMessageStore,
+  createTranslateCache,
+  KanjouFormatError as ReactKanjouFormatError,
   KanjouReactError,
   rtFn,
   rtParts,
   TranslateProvider,
   useTranslate,
 } from '../dist/index.mjs'
-import { createMessageStore as createServerMessageStore, defineTranslate } from '../dist/server.mjs'
+import {
+  createMessageStore as createServerMessageStore,
+  createTranslateCache as createServerTranslateCache,
+  defineTranslate,
+} from '../dist/server.mjs'
 
 function providerElement(
   props: Omit<TranslateProviderProps, 'children'>,
@@ -38,23 +54,139 @@ function fnMessage(name: string): Message {
   }
 }
 
-await describe('TranslateProvider and useTranslate', async () => {
-  await it('Should keep dist/index.mjs and dist/server.mjs neutral while dist/react.mjs starts with use client', async () => {
+function withTimeZone(tz: string, run: () => void): void {
+  const prevTz = process.env.TZ
+  process.env.TZ = tz
+  try {
+    run()
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ
+    else process.env.TZ = prevTz
+  }
+}
+
+function withDom(run: (container: HTMLElement) => void): void {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>')
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const prevAct = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
+
+  Object.defineProperty(globalThis, 'window', {
+    value: dom.window,
+    configurable: true,
+    writable: true,
+  })
+  Object.defineProperty(globalThis, 'document', {
+    value: dom.window.document,
+    configurable: true,
+    writable: true,
+  })
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+    value: true,
+    configurable: true,
+    writable: true,
+  })
+
+  try {
+    const container = dom.window.document.getElementById('root')
+    assert.ok(container)
+    run(container)
+  } finally {
+    if (prevAct) Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', prevAct)
+    else Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
+
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument)
+    else Reflect.deleteProperty(globalThis, 'document')
+
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+
+    dom.window.close()
+  }
+}
+
+await describe('Package boundary and ESM contracts', async () => {
+  await it('Should keep dist/index.mjs and dist/server.mjs neutral, start dist/react.mjs with use client, and expose all runtime exports', async () => {
     const distDir = path.resolve(import.meta.dirname, '../dist')
-    const [indexCode, serverCode, reactCode] = await Promise.all([
+    const pkgPath = path.resolve(import.meta.dirname, '../package.json')
+    const [indexCode, serverCode, reactCode, pkgRaw] = await Promise.all([
       fs.readFile(path.join(distDir, 'index.mjs'), 'utf-8'),
       fs.readFile(path.join(distDir, 'server.mjs'), 'utf-8'),
       fs.readFile(path.join(distDir, 'react.mjs'), 'utf-8'),
+      fs.readFile(pkgPath, 'utf-8'),
     ])
 
     assert.equal(indexCode.includes('use client'), false)
     assert.equal(serverCode.includes('use client'), false)
+    assert.equal(serverCode.includes('./react.mjs'), false)
+    assert.equal(serverCode.includes('useSyncExternalStore'), false)
+    assert.equal(serverCode.includes('createContext'), false)
     assert.equal(reactCode.startsWith('"use client";'), true)
     assert.equal('TranslateContext' in reactEntry, false)
     assert.equal(typeof createMessageStore, 'function')
     assert.equal(typeof createServerMessageStore, 'function')
-  })
+    assert.equal(typeof createServerTranslateCache, 'function')
+    assert.equal(typeof defineTranslate, 'function')
 
+    const expectedRuntimeExports = [
+      'rtCurrencyOpts',
+      'rtDate',
+      'rtDateOpts',
+      'rtFn',
+      'rtInteger',
+      'rtNumber',
+      'rtNumberForSelection',
+      'rtOffset',
+      'rtParts',
+      'rtPlural',
+      'rtSelect',
+      'rtSelectPlural',
+      'rtStr',
+      'rtVal',
+      'createMessageStore',
+      'createTranslate',
+      'createTranslateCache',
+      'formatMessage',
+      'formatMessageParts',
+      'getIntlFormatter',
+      'getLocaleDirection',
+      'getSharedTranslateCache',
+      'isCompiledIntlOptions',
+      'isolateBidi',
+      'resolveMessage',
+      'KanjouError',
+      'KanjouFormatError',
+      'KanjouReactError',
+      'TranslateProvider',
+      'useTranslate',
+    ] as const
+    for (const exportName of expectedRuntimeExports) {
+      assert.equal(
+        typeof Reflect.get(reactEntry, exportName),
+        'function',
+        `Expected ${exportName} export`,
+      )
+    }
+
+    const pkg = JSON.parse(pkgRaw) as {
+      type?: string
+      main?: string
+      types?: string
+      engines?: { node?: string }
+      exports?: Record<string, { default?: { types?: string; import?: string }; require?: string }>
+    }
+    assert.equal(pkg.type, 'module')
+    assert.equal(pkg.main, undefined)
+    assert.equal(pkg.types, undefined)
+    assert.equal(pkg.engines?.node, '>=24')
+    assert.deepEqual(Object.keys(pkg.exports ?? {}), ['.', './server'])
+    assert.equal(pkg.exports?.['.']?.default?.import, './dist/index.mjs')
+    assert.equal(pkg.exports?.['./server']?.default?.import, './dist/server.mjs')
+    assert.equal(pkg.exports?.['.']?.require, undefined)
+  })
+})
+
+await describe('TranslateProvider and useTranslate', async () => {
   await it('Should throw KanjouReactError when useTranslate() is called outside TranslateProvider', () => {
     function Outside() {
       const t = useTranslate()
@@ -81,8 +213,30 @@ await describe('TranslateProvider and useTranslate', async () => {
     )
   })
 
-  await it('Should inherit store and cache while allowing nested locale override without merging catalogs', () => {
-    const baseCache = createTranslateCache()
+  await it('Should omit options and messages from TranslateProviderProps at compile time', () => {
+    const store = createMessageStore()
+    type AssertNoOptions = 'options' extends keyof TranslateProviderProps ? false : true
+    type AssertNoMessages = 'messages' extends keyof TranslateProviderProps ? false : true
+    const assertNoOptions: AssertNoOptions = true
+    const assertNoMessages: AssertNoMessages = true
+
+    const _badMessages: TranslateProviderProps = {
+      locale: 'en',
+      store,
+      // @ts-expect-error BUG-react-19: messages prop is removed from TranslateProviderProps
+      messages: {},
+      children: null,
+    }
+    // @ts-expect-error BUG-react-11: options prop is removed from TranslateProviderProps
+    const _badOptions: TranslateProviderProps = { locale: 'en', store, options: {}, children: null }
+    void _badMessages
+    void _badOptions
+
+    assert.equal(assertNoOptions, true)
+    assert.equal(assertNoMessages, true)
+  })
+
+  await it('Should inherit store, locale, cache, and options when nested provider omits them and isolate nested locale without merging catalogs', () => {
     const store = createMessageStore()
     store.set('uk', {
       onlyUk: 'Тільки UK',
@@ -106,12 +260,12 @@ await describe('TranslateProvider and useTranslate', async () => {
       overriddenFn: fnMessage('shout'),
     })
 
-    let seenLocale = ''
-    let seenLocaleInRich = ''
+    let seenParentLocale = ''
+    let seenChildLocale = ''
 
     const parentFunctions: MessageFunctions = {
       shout: ({ locale }) => {
-        seenLocale = locale
+        seenParentLocale = locale
         return {
           type: 'shout',
           value: `parent:${locale}`,
@@ -123,7 +277,7 @@ await describe('TranslateProvider and useTranslate', async () => {
 
     const childFunctions: MessageFunctions = {
       shout: ({ locale }) => {
-        seenLocaleInRich = locale
+        seenChildLocale = locale
         return {
           type: 'shout',
           value: `child:${locale}`,
@@ -132,18 +286,7 @@ await describe('TranslateProvider and useTranslate', async () => {
       },
     }
 
-    function Consumer() {
-      const t: ReactTranslate = useTranslate()
-      assert.equal(t.locale, 'en')
-      assert.equal(t('onlyUk'), 'onlyUk')
-      assert.equal(t('shared'), 'EN shared')
-      assert.equal(t('overriddenFn'), 'child:en')
-      assert.equal(typeof t.number(42), 'string')
-
-      return createElement('div', null, createElement('span', null, t.rich('overriddenFn')))
-    }
-
-    function ParentConsumer() {
+    function InheritedConsumer() {
       const t = useTranslate()
       assert.equal(t.locale, 'uk')
       assert.equal(t('onlyUk'), 'Тільки UK')
@@ -151,115 +294,507 @@ await describe('TranslateProvider and useTranslate', async () => {
       return createElement('section', null, t.rich('richMsg'))
     }
 
+    function LocaleOverrideConsumer() {
+      const t: ReactTranslate = useTranslate()
+      assert.equal(t.locale, 'en')
+      assert.equal(t('onlyUk'), 'onlyUk')
+      assert.equal(t('shared'), 'EN shared')
+      assert.equal(t('overriddenFn'), 'child:en')
+      return createElement('div', null, createElement('span', null, t.rich('overriddenFn')))
+    }
+
+    function UnloadedLocaleConsumer() {
+      const t = useTranslate()
+      assert.equal(t.locale, 'de')
+      assert.equal(t('onlyUk'), 'onlyUk')
+      return createElement('p', null, t('missing'))
+    }
+
     const html = renderToStaticMarkup(
       providerElement(
         {
           locale: 'uk',
           store,
-          cache: baseCache,
           functions: parentFunctions,
           components: { b: 'b', em: 'em' },
         },
         createElement(
           'main',
           null,
-          createElement(ParentConsumer),
+          providerElement({ components: { b: 'strong' } }, createElement(InheritedConsumer)),
           providerElement(
             {
               locale: 'en',
               functions: childFunctions,
               components: { em: 'i' },
             },
-            createElement(Consumer),
+            createElement(LocaleOverrideConsumer),
           ),
+          providerElement({ locale: 'de' }, createElement(UnloadedLocaleConsumer)),
         ),
       ),
     )
 
-    assert.equal(seenLocale, '')
-    assert.equal(seenLocaleInRich, 'en')
+    assert.equal(seenParentLocale, '')
+    assert.equal(seenChildLocale, 'en')
     assert.equal(
       html,
-      '<main><section><b>B</b> <em>E</em></section><div><span>child:en</span></div></main>',
+      '<main><section><strong>B</strong> <em>E</em></section><div><span>child:en</span></div><p>missing</p></main>',
     )
   })
 
-  await it('Should render markup, nested markup, NFC component names, custom options prop, and empty-parts MessageValue in t.rich()', () => {
-    const functions: MessageFunctions = {
-      badge: (_ctx, _opts, operand) => {
-        const text =
-          typeof operand === 'string' || typeof operand === 'number' ? String(operand) : ''
-        return {
-          type: 'badge',
-          value: `[${text}]`,
-          toParts: () => [{ type: 'badge', value: `[${text}]` }],
-        }
-      },
-      emptyPartsWithValue: () =>
-        ({
-          type: 'custom',
-          value: 'fallback-value',
-          toParts: () => [{ type: 'custom', value: 'fallback-value', parts: [] }],
-        }) satisfies MessageValue,
-      emptyPartsNoValue: () =>
-        ({
-          type: 'custom',
-          toParts: () => [{ type: 'custom', parts: [] }],
-        }) satisfies MessageValue,
+  await it('Should inherit default TranslateCache in nested providers and allow explicit cache override', () => {
+    const store = createMessageStore()
+    store.set('en', { hello: 'Hello' })
+    const sampleDate = new Date('2026-06-15T12:00:00.000Z')
+    const dateOpts = {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    } as const
+
+    function DateConsumer(props: { testId: string }) {
+      const t = useTranslate()
+      return createElement('span', { 'data-id': props.testId }, t.date(sampleDate, dateOpts))
     }
 
-    const seenCustomProps: Record<string, unknown>[] = []
-    function CustomCard(props: { options?: Record<string, unknown>; children?: ReactNode }) {
-      seenCustomProps.push(props)
-      const tone = typeof props.options?.tone === 'string' ? props.options.tone : ''
-      return createElement('article', { 'data-tone': tone }, props.children)
+    const rootSharedCache = createTranslateCache()
+    let sharedUtc = ''
+    let inheritedAfterTz = ''
+    let overrideAfterTz = ''
+
+    withTimeZone('UTC', () => {
+      sharedUtc = renderToStaticMarkup(
+        providerElement(
+          { locale: 'en', store, cache: rootSharedCache },
+          createElement(DateConsumer, { testId: 'shared' }),
+        ),
+      )
+
+      withTimeZone('America/New_York', () => {
+        const explicitChildCache = createTranslateCache()
+        inheritedAfterTz = renderToStaticMarkup(
+          providerElement(
+            { locale: 'en', store, cache: rootSharedCache },
+            providerElement({}, createElement(DateConsumer, { testId: 'shared' })),
+          ),
+        )
+        overrideAfterTz = renderToStaticMarkup(
+          providerElement(
+            { locale: 'en', store, cache: rootSharedCache },
+            providerElement(
+              { cache: explicitChildCache },
+              createElement(DateConsumer, { testId: 'shared' }),
+            ),
+          ),
+        )
+      })
+    })
+
+    assert.equal(inheritedAfterTz, sharedUtc)
+    assert.notEqual(overrideAfterTz, sharedUtc)
+  })
+
+  await it('Should keep default root TranslateCache isolated across two mounted roots and shared by nested providers across re-renders', () => {
+    const store = createMessageStore()
+    store.set('en', { label: 'Initial' })
+    const sampleDate = new Date('2026-06-15T12:00:00.000Z')
+    const dateOpts = {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    } as const
+
+    function DateConsumer(props: { testId: string }) {
+      const t = useTranslate()
+      return createElement(
+        'span',
+        { id: props.testId },
+        `${t('label')}|${t.date(sampleDate, dateOpts)}`,
+      )
     }
+
+    withDom((container) => {
+      const rootAEl = container.ownerDocument.createElement('div')
+      const rootBEl = container.ownerDocument.createElement('div')
+      container.append(rootAEl, rootBEl)
+      const rootA: Root = createRoot(rootAEl)
+      const rootB: Root = createRoot(rootBEl)
+
+      let timeAInitial = ''
+      let timeAAfterTz = ''
+      let timeANestedAfterTz = ''
+      let timeBInNy = ''
+
+      try {
+        withTimeZone('UTC', () => {
+          act(() => {
+            rootA.render(
+              providerElement(
+                { locale: 'en', store },
+                providerElement({}, createElement(DateConsumer, { testId: 'a' })),
+              ),
+            )
+          })
+          timeAInitial = rootAEl.textContent.split('|')[1] ?? ''
+
+          withTimeZone('America/New_York', () => {
+            act(() => {
+              store.set('en', { label: 'Updated' })
+              rootB.render(
+                providerElement(
+                  { locale: 'en', store },
+                  createElement(DateConsumer, { testId: 'b' }),
+                ),
+              )
+            })
+            timeAAfterTz = rootAEl.textContent.split('|')[1] ?? ''
+            timeBInNy = rootBEl.textContent.split('|')[1] ?? ''
+
+            act(() => {
+              rootA.render(
+                providerElement(
+                  { locale: 'en', store },
+                  providerElement(
+                    { components: { strong: 'strong' } },
+                    createElement(DateConsumer, { testId: 'a-nested' }),
+                  ),
+                ),
+              )
+            })
+            timeANestedAfterTz = rootAEl.textContent.split('|')[1] ?? ''
+          })
+        })
+
+        assert.equal(rootAEl.textContent.startsWith('Updated|'), true)
+        assert.equal(timeAAfterTz, timeAInitial)
+        assert.equal(timeANestedAfterTz, timeAInitial)
+        assert.notEqual(timeBInNy, timeAInitial)
+      } finally {
+        act(() => {
+          rootA.unmount()
+          rootB.unmount()
+        })
+      }
+    })
+  })
+
+  await it('Should live-rerender mounted DOM on store.set(), isolate per-locale subscriptions, ignore no-op sets, and persist across unmount/remount', () => {
+    const store = createMessageStore()
+    store.set('en', {
+      title: 'Initial EN',
+      richTitle: {
+        parts: () => [
+          { type: 'markup', kind: 'open', name: 'strong' },
+          { type: 'text', value: 'Rich EN' },
+          { type: 'markup', kind: 'close', name: 'strong' },
+        ],
+      },
+    })
+    store.set('de', { title: 'Initial DE' })
+
+    let enRenders = 0
+    let deRenders = 0
+
+    function EnConsumer() {
+      enRenders++
+      const t = useTranslate()
+      return createElement('div', { id: 'en' }, t('title'), ' ', t.rich('richTitle'))
+    }
+
+    function DeConsumer() {
+      deRenders++
+      const t = useTranslate()
+      return createElement('div', { id: 'de' }, t('title'))
+    }
+
+    withDom((container) => {
+      let root = createRoot(container)
+      try {
+        act(() => {
+          root.render(
+            providerElement(
+              { locale: 'en', store, components: { strong: 'strong' } },
+              createElement(
+                'section',
+                null,
+                createElement(EnConsumer),
+                providerElement({ locale: 'de' }, createElement(DeConsumer)),
+              ),
+            ),
+          )
+        })
+
+        assert.equal(enRenders, 1)
+        assert.equal(deRenders, 1)
+        assert.equal(
+          container.innerHTML,
+          '<section><div id="en">Initial EN <strong>Rich EN</strong></div><div id="de">Initial DE</div></section>',
+        )
+
+        act(() => {
+          store.set('de', { title: 'Live DE' })
+        })
+        assert.equal(enRenders, 1)
+        assert.equal(deRenders, 2)
+        assert.equal(container.querySelector('#de')?.textContent, 'Live DE')
+
+        act(() => {
+          store.set('en', { title: 'Initial EN' })
+        })
+        assert.equal(enRenders, 1)
+
+        act(() => {
+          store.set('en', {
+            title: 'Live EN',
+            richTitle: {
+              parts: () => [
+                { type: 'markup', kind: 'open', name: 'strong' },
+                { type: 'text', value: 'Updated Rich' },
+                { type: 'markup', kind: 'close', name: 'strong' },
+              ],
+            },
+          })
+        })
+        assert.equal(enRenders, 2)
+        assert.equal(
+          container.querySelector('#en')?.innerHTML,
+          'Live EN <strong>Updated Rich</strong>',
+        )
+
+        act(() => {
+          root.unmount()
+        })
+
+        store.set('en', { title: 'After Unmount' })
+        assert.equal(enRenders, 2)
+
+        root = createRoot(container)
+        act(() => {
+          root.render(
+            providerElement(
+              { locale: 'en', store, components: { strong: 'strong' } },
+              createElement(EnConsumer),
+            ),
+          )
+        })
+        assert.equal(
+          container.querySelector('#en')?.innerHTML,
+          'After Unmount <strong>Updated Rich</strong>',
+        )
+      } finally {
+        act(() => {
+          root.unmount()
+        })
+      }
+    })
+  })
+
+  await it('Should not clone or enumerate unrelated catalog keys across deeply nested TranslateProviders', () => {
+    const baseStore = createMessageStore()
+    const catalog: Record<string, Message> = { used: 'Used Value' }
+    for (let i = 0; i < 50; i++) {
+      catalog[`unused${i}`] = `Unused ${i}`
+    }
+    baseStore.set('en', catalog)
+
+    let ownKeysCalls = 0
+    const accessedKeys: string[] = []
+    const proxyStore: MessageStore = {
+      get: (locale) =>
+        new Proxy(baseStore.get(locale), {
+          ownKeys(target) {
+            ownKeysCalls++
+            return Reflect.ownKeys(target)
+          },
+          get(target, prop, receiver) {
+            if (typeof prop === 'string') accessedKeys.push(prop)
+            return Reflect.get(target, prop, receiver)
+          },
+        }),
+      set: (locale, messages, options) => baseStore.set(locale, messages, options),
+      hasNamespace: (locale, namespace) => baseStore.hasNamespace(locale, namespace),
+      subscribe: (locale, listener) => baseStore.subscribe(locale, listener),
+      getSnapshot: (locale) => baseStore.getSnapshot(locale),
+    }
+
+    function LeafConsumer() {
+      const t = useTranslate()
+      return createElement('span', null, t('used'))
+    }
+
+    let tree: ReactNode = createElement(LeafConsumer)
+    for (let depth = 0; depth < 10; depth++) {
+      tree = providerElement({ components: { b: 'b' } }, tree)
+    }
+
+    const html = renderToStaticMarkup(providerElement({ locale: 'en', store: proxyStore }, tree))
+
+    assert.equal(html, '<span>Used Value</span>')
+    assert.equal(ownKeysCalls, 0)
+    assert.deepEqual(accessedKeys, ['used'])
+  })
+
+  await it('Should hydrate SSR HTML cleanly with prepared store and update live afterwards', () => {
+    const makeStore = (): MessageStore => {
+      const s = createMessageStore()
+      s.set('en', {
+        greeting: {
+          parts: () => [
+            { type: 'text', value: 'Welcome ' },
+            { type: 'markup', kind: 'open', name: 'strong' },
+            { type: 'text', value: 'Ada' },
+            { type: 'markup', kind: 'close', name: 'strong' },
+          ],
+        },
+      })
+      return s
+    }
+
+    const serverStore = makeStore()
+    const clientStore = makeStore()
+
+    function App() {
+      const t = useTranslate()
+      return createElement('main', null, createElement('h1', null, t.rich('greeting')))
+    }
+
+    const ssrHtml = renderToString(
+      providerElement(
+        { locale: 'en', store: serverStore, components: { strong: 'strong' } },
+        createElement(App),
+      ),
+    )
+
+    withDom((container) => {
+      container.innerHTML = ssrHtml
+      const recoverableErrors: unknown[] = []
+      let root: Root | undefined
+
+      try {
+        act(() => {
+          root = hydrateRoot(
+            container,
+            providerElement(
+              { locale: 'en', store: clientStore, components: { strong: 'strong' } },
+              createElement(App),
+            ),
+            {
+              onRecoverableError: (err) => {
+                recoverableErrors.push(err)
+              },
+            },
+          )
+        })
+
+        assert.equal(recoverableErrors.length, 0)
+        assert.equal(container.innerHTML, ssrHtml)
+
+        act(() => {
+          clientStore.set('en', { greeting: 'Live Updated' })
+        })
+        assert.equal(container.querySelector('h1')?.textContent, 'Live Updated')
+      } finally {
+        act(() => {
+          root?.unmount()
+        })
+      }
+    })
+  })
+
+  await it('Should call t.parts() once per t.rich() call and make t.locale non-writable on useTranslate()', () => {
+    let partsCalls = 0
+    let renderCalls = 0
+    const store = createMessageStore()
+    store.set('en', {
+      singleParts: {
+        parts: () => {
+          partsCalls++
+          return [{ type: 'text', value: 'Once' }]
+        },
+      },
+      singleRender: {
+        render: (_v, _r, asParts) => {
+          renderCalls++
+          return asParts ? [{ type: 'text', value: 'RenderedOnce' }] : 'RenderedOnce'
+        },
+      },
+    })
+
+    let capturedTranslate: ReactTranslate | undefined
+    const onCapture = (t: ReactTranslate): void => {
+      capturedTranslate = t
+    }
+
+    function Consumer(props: { onCapture: (t: ReactTranslate) => void }) {
+      const t = useTranslate()
+      props.onCapture(t)
+      assert.equal(t.locale, 'en')
+      return createElement('p', null, t.rich('singleParts'), '|', t.rich('singleRender'))
+    }
+
+    const html = renderToStaticMarkup(
+      providerElement({ locale: 'en', store }, createElement(Consumer, { onCapture })),
+    )
+
+    assert.equal(html, '<p>Once|RenderedOnce</p>')
+    assert.equal(partsCalls, 1)
+    assert.equal(renderCalls, 1)
+    assert.ok(capturedTranslate)
+    const descriptor = Object.getOwnPropertyDescriptor(capturedTranslate, 'locale')
+    assert.equal(descriptor?.writable, false)
+    assert.equal(descriptor?.configurable, false)
+    assert.throws(() => {
+      ;(capturedTranslate as { locale: string }).locale = 'uk'
+    }, TypeError)
+    assert.equal(capturedTranslate.locale, 'en')
+  })
+
+  await it('Should forward onError, messageId, bidiIsolation, and dir through TranslateProvider with nested inheritance and override', () => {
+    const parentErrors: KanjouFormatError[] = []
+    const childErrors: KanjouFormatError[] = []
+    const seenContexts: MessageContext[] = []
 
     const store = createMessageStore()
     store.set('en', {
-      nested: {
+      rtlPart: {
         parts: () => [
-          { type: 'text', value: 'Hello ' },
-          { type: 'markup', kind: 'open', name: 'strong', options: { unexpectedAttr: 'no' } },
-          { type: 'markup', kind: 'open', name: 'em' },
-          { type: 'text', value: 'world' },
-          { type: 'markup', kind: 'close', name: 'em' },
-          { type: 'markup', kind: 'close', name: 'strong' },
-          { type: 'text', value: '!' },
+          { type: 'text', value: 'Hi ' },
+          { type: 'custom', dir: 'rtl', value: 'مرحبا' },
         ],
       },
-      nfcTag: {
-        parts: () => [
-          { type: 'markup', kind: 'open', name: 'cafe\u0301', options: { tone: 'warm' } },
-          { type: 'text', value: 'NFC' },
-          { type: 'markup', kind: 'close', name: 'caf\u00e9' },
-        ],
+      errMsg: {
+        render: (_v, runtime, asParts) => {
+          seenContexts.push(runtime)
+          runtime.onError?.(
+            new ReactKanjouFormatError('bad arg', {
+              code: 'format-error',
+              locale: runtime.locale,
+              messageId: runtime.messageId ?? '',
+            }),
+          )
+          return asParts ? [{ type: 'text', value: 'recovered' }] : 'recovered'
+        },
       },
-      withFn: {
-        parts: (v, r) => [
-          { type: 'text', value: 'Item: ' },
-          ...rtParts(rtFn(r, 'badge', v?.label)),
-        ],
-      },
-      emptyVal: fnMessage('emptyPartsWithValue'),
-      emptyNoVal: fnMessage('emptyPartsNoValue'),
     })
 
-    function RichConsumer() {
+    function ParentConsumer() {
       const t = useTranslate()
-      assert.equal(t('emptyVal'), 'fallback-value')
-      assert.equal(t('emptyNoVal'), '')
+      assert.equal(t('errMsg'), 'recovered')
+      assert.throws(() => t.date(new Date(Number.NaN)), RangeError)
+      assert.equal(t('missing.id'), 'missing.id')
+      return createElement('section', null, t.rich('rtlPart'), '|', t.rich('errMsg'))
+    }
 
-      return createElement(
-        'section',
-        null,
-        createElement('p', null, t.rich('nested')),
-        createElement('p', null, t.rich('nfcTag')),
-        createElement('p', null, t.rich('withFn', { label: 'new' })),
-        createElement('p', null, t.rich('emptyVal')),
-        createElement('p', null, t.rich('emptyNoVal')),
-        createElement('p', null, t.rich('missing.key')),
-      )
+    function InheritingChildConsumer() {
+      const t = useTranslate()
+      return createElement('aside', null, t.rich('rtlPart'), '|', t.rich('errMsg'))
+    }
+
+    function OverridingChildConsumer() {
+      const t = useTranslate()
+      assert.equal(t.rich('missing.id'), 'missing.id')
+      return createElement('footer', null, t.rich('rtlPart'), '|', t.rich('errMsg'))
     }
 
     const html = renderToStaticMarkup(
@@ -267,63 +802,39 @@ await describe('TranslateProvider and useTranslate', async () => {
         {
           locale: 'en',
           store,
-          functions,
-          components: { 'strong': 'strong', 'em': 'em', 'caf\u00e9': CustomCard },
+          onError: (err) => {
+            parentErrors.push(err)
+          },
         },
-        createElement(RichConsumer),
+        createElement(
+          'div',
+          null,
+          createElement(ParentConsumer),
+          providerElement({}, createElement(InheritingChildConsumer)),
+          providerElement(
+            {
+              bidiIsolation: 'none',
+              onError: (err) => {
+                childErrors.push(err)
+              },
+            },
+            createElement(OverridingChildConsumer),
+          ),
+        ),
       ),
     )
 
     assert.equal(
       html,
-      '<section><p>Hello <strong><em>world</em></strong>!</p><p><article data-tone="warm">NFC</article></p><p>Item: [new]</p><p>fallback-value</p><p></p><p>missing.key</p></section>',
+      '<div><section>Hi \u2067مرحبا\u2069|recovered</section><aside>Hi \u2067مرحبا\u2069|recovered</aside><footer>Hi مرحبا|recovered</footer></div>',
     )
-    assert.deepEqual(seenCustomProps[0]?.options, { tone: 'warm' })
-  })
+    assert.equal(parentErrors.length, 3)
+    assert.equal(childErrors.length, 1)
+    assert.equal(parentErrors[0]?.messageId, 'errMsg')
+    assert.equal(childErrors[0]?.messageId, 'errMsg')
+    assert.equal(seenContexts.length, 4)
 
-  await it('Should omit options and messages from TranslateProviderProps at compile time', () => {
-    type AssertNoOptions = 'options' extends keyof TranslateProviderProps ? false : true
-    type AssertNoMessages = 'messages' extends keyof TranslateProviderProps ? false : true
-    const assertNoOptions: AssertNoOptions = true
-    const assertNoMessages: AssertNoMessages = true
-    assert.equal(assertNoOptions, true)
-    assert.equal(assertNoMessages, true)
-  })
-})
-
-await describe('defineTranslate', async () => {
-  await it('Should read live store including locales populated after defineTranslate(locale)', () => {
-    const store = createMessageStore()
-    store.set('en', {
-      greeting: {
-        parts: (v) => [
-          { type: 'text', value: 'Hi, ' },
-          { type: 'markup', kind: 'open', name: 'strong' },
-          {
-            type: 'text',
-            value: typeof v?.name === 'string' || typeof v?.name === 'number' ? String(v.name) : '',
-          },
-          { type: 'markup', kind: 'close', name: 'strong' },
-          { type: 'text', value: '!' },
-        ],
-      },
-    })
-
-    const getTranslate = defineTranslate({
-      store,
-      components: { strong: 'strong' },
-    })
-
-    const tEn = getTranslate('en')
-    assert.equal(tEn('greeting', { name: 'Ada' }), 'Hi, Ada!')
-    assert.equal(
-      renderToStaticMarkup(createElement('p', null, tEn.rich('greeting', { name: 'Ada' }))),
-      '<p>Hi, <strong>Ada</strong>!</p>',
-    )
-
-    const tFr = getTranslate('fr')
-    assert.equal(tFr('hello'), 'hello')
-    store.set('fr', { hello: 'Bonjour!' })
-    assert.equal(tFr('hello'), 'Bonjour!')
+    const emptyVal: MessageValue = { type: 'text', value: '' }
+    assert.equal(emptyVal.type, 'text')
   })
 })

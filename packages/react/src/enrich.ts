@@ -65,5 +65,12 @@ export function enrich(
 
   const wrapped = <Id extends MessageId>(id: Id, values?: MessageValues<Id>): string =>
     t(id, values)
-  return Object.assign(wrapped, t, { rich })
+  const enriched = Object.assign(wrapped, t, { rich })
+  Object.defineProperty(enriched, 'locale', {
+    value: t.locale,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  })
+  return enriched
 }
