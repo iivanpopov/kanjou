@@ -38,7 +38,11 @@ export function parse(file: string): ParsedFile {
   }
 }
 
-const jiti = createJiti(import.meta.url, { moduleCache: false, tryNative: false })
+const jiti = createJiti(import.meta.url, {
+  moduleCache: false,
+  tryNative: false,
+  interopDefault: false,
+})
 
 export const LOCALE_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.js', '.mts', '.mjs'])
 export const NAMESPACE_RE: RegExp = /^[a-z][a-z0-9_-]*$/
@@ -157,7 +161,14 @@ export async function load(file: ParsedFile | string): Promise<Record<string, st
     )
   }
 
-  const result = mod !== null && typeof mod === 'object' && 'default' in mod ? mod.default : mod
+  let result: unknown
+  if (mod !== null && typeof mod === 'object' && 'default' in mod) {
+    result = mod.default
+  } else if (mod !== null && typeof mod === 'object' && '__esModule' in mod) {
+    result = undefined
+  } else {
+    result = mod
+  }
 
   if (result === null || result === undefined) return {}
   if (typeof result !== 'object') {

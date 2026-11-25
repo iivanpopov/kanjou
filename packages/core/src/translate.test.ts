@@ -3,6 +3,9 @@ import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import type {
   BuiltinFunctions,
+  CompiledMessage,
+  CompiledPartsMessage,
+  CompiledRichMessage,
   Functions,
   InferPartsType,
   Message,
@@ -15,12 +18,14 @@ import type {
 } from './types'
 
 import { createTranslateCache } from './cache'
-import { KanjouFormatError } from './errors'
+import { KanjouError, KanjouFormatError } from './errors'
 import { getIntlFormatter } from './formatters'
 import * as coreRuntime from './runtime'
 import {
   formatMessage,
   formatMessageParts,
+  getLocaleDirection,
+  isolateBidi,
   rtCurrencyOpts,
   rtDate,
   rtDateOpts,
@@ -30,6 +35,7 @@ import {
   rtSelect,
   rtSelectPlural,
 } from './runtime'
+import { createMessageStore } from './store'
 import { createTranslate } from './translate'
 
 const mf2KitchenSinkMessages: Record<string, string> = {
@@ -1341,5 +1347,88 @@ caf\u00e9 {{Matched: {$word}}}
     expect(numberCode).not.toContain('rtDate')
     expect(numberCode).not.toContain('rtCurrencyOpts')
     expect(numberCode).not.toContain('rtSelect')
+  })
+})
+
+describe('M0b core contracts: errors, readonly locale, compiled types, bidi, and store', () => {
+  it('Should expose KanjouFormatError with code, messageId, locale and no values', () => {
+    const err = new KanjouFormatError('boom', {
+      code: 'unknown-function',
+      messageId: 'greeting',
+      locale: 'en',
+    })
+    expect(err).toBeInstanceOf(KanjouError)
+    expect(err.code).toBe('unknown-function')
+    expect(err.messageId).toBe('greeting')
+    expect(err.locale).toBe('en')
+    expect('values' in err).toBe(false)
+  })
+
+  it('Should omit t.messages and keep t.locale non-writable', () => {
+    const t = createTranslate({ locale: 'en', messages: { hi: 'Hi' } })
+    expect('messages' in t).toBe(false)
+    expect(t.locale).toBe('en')
+    const desc = Object.getOwnPropertyDescriptor(t, 'locale')
+    expect(desc?.writable).toBe(false)
+    expect(desc?.configurable).toBe(false)
+    expect(() => {
+      ;(t as unknown as { locale: string }).locale = 'uk'
+    }).toThrow(TypeError)
+  })
+
+  it('Should require runtime on CompiledMessage/CompiledPartsMessage and support union CompiledRichMessage.render', () => {
+    expectTypeOf<Parameters<CompiledMessage>[1]>().toEqualTypeOf<MessageContext>()
+    expectTypeOf<Parameters<CompiledPartsMessage['parts']>[1]>().toEqualTypeOf<MessageContext>()
+    expectTypeOf<ReturnType<CompiledRichMessage['render']>>().toEqualTypeOf<
+      string | MessagePart[]
+    >()
+  })
+
+  it('Should compute locale text direction and apply Unicode bidi isolates', () => {
+    expect(getLocaleDirection('en')).toBe('ltr')
+    expect(getLocaleDirection('ar')).toBe('rtl')
+    expect(getLocaleDirection('he')).toBe('rtl')
+    expect(isolateBidi('Ada', 'auto', 'ltr')).toBe('\u2068Ada\u2069')
+    expect(isolateBidi('مرحبا', 'rtl', 'ltr')).toBe('\u2067مرحبا\u2069')
+    expect(isolateBidi('Ada', 'ltr', 'rtl')).toBe('\u2066Ada\u2069')
+    expect(isolateBidi('Ada', 'ltr', 'ltr')).toBe('Ada')
+  })
+
+  it('Should support flat mutable MessageStore with namespace tracking and per-locale subscriptions', () => {
+    const store = createMessageStore()
+    let enCalls = 0
+    let ukCalls = 0
+    const unsubEn = store.subscribe('en', () => {
+      enCalls++
+    })
+    store.subscribe('uk', () => {
+      ukCalls++
+    })
+
+    const msgA = 'Hello'
+    const msgB = 'World'
+    store.set('en', { a: msgA }, { namespace: 'common' })
+    expect(store.hasNamespace('en', 'common')).toBe(true)
+    expect(store.hasNamespace('uk', 'common')).toBe(false)
+    expect(store.get('en').a).toBe('Hello')
+    expect(enCalls).toBe(1)
+    expect(ukCalls).toBe(0)
+    expect(store.getSnapshot('en')).toBe(1)
+
+    // No-op set with identical value should not notify
+    store.set('en', { a: msgA })
+    expect(enCalls).toBe(1)
+    expect(store.getSnapshot('en')).toBe(1)
+
+    // Additive set preserves existing keys
+    store.set('en', { b: msgB }, { namespace: 'nav' })
+    expect(store.get('en').a).toBe('Hello')
+    expect(store.get('en').b).toBe('World')
+    expect(store.hasNamespace('en', 'nav')).toBe(true)
+    expect(enCalls).toBe(2)
+
+    unsubEn()
+    store.set('en', { a: 'Updated' })
+    expect(enCalls).toBe(2)
   })
 })

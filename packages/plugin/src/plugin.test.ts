@@ -2,7 +2,8 @@ import type { ConfigInput } from '@kanjou/generator'
 import type { UnpluginBuildContext, UnpluginContext, UnpluginOptions } from 'unplugin'
 
 import { Generator } from '@kanjou/generator'
-import { KanjouPluginError, kanjouPluginFactory } from '@kanjou/plugin'
+import * as pluginPkg from '@kanjou/plugin'
+import { KanjouBuildError, KanjouPluginError, kanjouPluginFactory } from '@kanjou/plugin'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
@@ -10,6 +11,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { it } from 'node:test'
 import { promisify } from 'node:util'
+
+import { KanjouError } from '../../core/dist/index.mjs'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..')
@@ -713,4 +716,21 @@ await it('Should skip emitDts for unrelated files and non-base locale edits whil
     await callWatchChange(plugin, ctx.buildContext, frPath, 'delete')
     assert.equal(emitSpy.mock.callCount(), 3)
   })
+})
+
+await it('Should expose KanjouBuildError without KanjouError and ship zero webpack or client.d.ts artifacts', async () => {
+  assert.equal('KanjouError' in pluginPkg, false)
+  const err = new KanjouPluginError('plugin failure', { virtualId: 'virtual:kanjou/bad' })
+  assert.ok(err instanceof KanjouBuildError)
+  assert.equal(err instanceof KanjouError, false)
+
+  const distFiles = await fs.readdir(path.join(REPO_ROOT, 'packages/plugin/dist'))
+  assert.equal(
+    distFiles.some((f) => f.includes('webpack')),
+    false,
+  )
+  assert.equal(
+    distFiles.some((f) => f.includes('client')),
+    false,
+  )
 })
