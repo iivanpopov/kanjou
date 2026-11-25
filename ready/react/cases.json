@@ -1,0 +1,69 @@
+{
+  "owner": "react",
+  "cases": [
+    {
+      "id": "BUG-react-2",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/react.md",
+      "repro": "repro/medium-react.mjs",
+      "source": "bugs/medium/react.md"
+    },
+    {
+      "id": "BUG-react-21",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/react.md",
+      "repro": "repro/medium-react.mjs",
+      "source": "bugs/medium/react.md"
+    },
+    {
+      "id": "BUG-react-7",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs",
+      "source": "bugs/low/react-1.md"
+    },
+    {
+      "id": "BUG-react-10",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs",
+      "source": "bugs/low/react-1.md"
+    },
+    {
+      "id": "BUG-react-11",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs",
+      "source": "bugs/low/react-1.md"
+    },
+    {
+      "id": "BUG-react-13",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs",
+      "source": "bugs/low/react-2.md"
+    },
+    {
+      "id": "BUG-react-16",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs",
+      "source": "bugs/low/react-2.md"
+    },
+    {
+      "id": "BUG-react-19",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs",
+      "source": "bugs/low/react-2.md"
+    }
+  ]
+}

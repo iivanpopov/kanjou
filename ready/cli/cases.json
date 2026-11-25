@@ -1,0 +1,37 @@
+{
+  "owner": "cli",
+  "cases": [
+    {
+      "id": "BUG-cli-16",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs",
+      "source": "bugs/medium/cli-1.md"
+    },
+    {
+      "id": "BUG-cli-8",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs",
+      "source": "bugs/low/cli-1.md"
+    },
+    {
+      "id": "BUG-cli-15",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs",
+      "source": "bugs/low/cli-1.md"
+    },
+    {
+      "id": "BUG-cli-23",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs",
+      "source": "bugs/low/cli-2.md"
+    }
+  ]
+}

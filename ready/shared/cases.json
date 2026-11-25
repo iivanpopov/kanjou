@@ -1,0 +1,198 @@
+{
+  "owner": "shared",
+  "cases": [
+    {
+      "id": "BUG-plugin-1",
+      "severity": "critical",
+      "status": "agreed",
+      "report": "critical/plugin.md",
+      "repro": "repro/critical-plugin.mjs",
+      "source": "bugs/critical/plugin.md"
+    },
+    {
+      "id": "BUG-plugin-9",
+      "severity": "critical",
+      "status": "agreed",
+      "report": "critical/plugin.md",
+      "repro": "repro/critical-plugin.mjs",
+      "source": "bugs/critical/plugin.md"
+    },
+    {
+      "id": "BUG-generator-17",
+      "severity": "high",
+      "status": "agreed",
+      "report": "high/generator.md",
+      "repro": "repro/high-generator.mjs",
+      "source": "bugs/high/generator.md"
+    },
+    {
+      "id": "BUG-cli-6",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs",
+      "source": "bugs/medium/cli-1.md"
+    },
+    {
+      "id": "BUG-cli-22",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs",
+      "source": "bugs/medium/cli-1.md"
+    },
+    {
+      "id": "BUG-cli-28",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/cli-2.md",
+      "repro": "repro/medium-cli-2.mjs",
+      "source": "bugs/medium/cli-2.md",
+      "environment": "Требуется Node 20.0–20.3; эта версия исключена из целевой матрицы."
+    },
+    {
+      "id": "BUG-core-17",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/core.md",
+      "repro": "repro/medium-core.mjs",
+      "source": "bugs/medium/core.md"
+    },
+    {
+      "id": "BUG-core-18",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/core.md",
+      "repro": "repro/medium-core.mjs",
+      "source": "bugs/medium/core.md"
+    },
+    {
+      "id": "BUG-generator-2",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs",
+      "source": "bugs/medium/generator.md"
+    },
+    {
+      "id": "BUG-generator-3",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs",
+      "source": "bugs/medium/generator.md"
+    },
+    {
+      "id": "BUG-generator-18",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs",
+      "source": "bugs/medium/generator.md"
+    },
+    {
+      "id": "BUG-plugin-8",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs",
+      "source": "bugs/medium/plugin.md"
+    },
+    {
+      "id": "BUG-cli-24",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs",
+      "source": "bugs/low/cli-2.md"
+    },
+    {
+      "id": "BUG-cli-29",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs",
+      "source": "bugs/low/cli-2.md"
+    },
+    {
+      "id": "BUG-cli-32",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs",
+      "source": "bugs/low/cli-2.md"
+    },
+    {
+      "id": "BUG-core-19",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs",
+      "source": "bugs/low/core-2.md"
+    },
+    {
+      "id": "BUG-core-21",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs",
+      "source": "bugs/low/core-2.md"
+    },
+    {
+      "id": "BUG-mf2-20",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/mf2-2.md",
+      "repro": "repro/low-mf2-2.mjs",
+      "source": "bugs/low/mf2-2.md"
+    },
+    {
+      "id": "BUG-plugin-3",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs",
+      "source": "bugs/low/plugin-1.md"
+    },
+    {
+      "id": "BUG-plugin-11",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs",
+      "source": "bugs/low/plugin-1.md"
+    },
+    {
+      "id": "BUG-plugin-13",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs",
+      "source": "bugs/low/plugin-1.md"
+    },
+    {
+      "id": "BUG-plugin-25",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-2.md",
+      "repro": "repro/low-plugin-2.mjs",
+      "source": "bugs/low/plugin-2.md"
+    },
+    {
+      "id": "BUG-react-14",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs",
+      "source": "bugs/low/react-2.md"
+    },
+    {
+      "id": "BUG-react-17",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs",
+      "source": "bugs/low/react-2.md"
+    }
+  ]
+}

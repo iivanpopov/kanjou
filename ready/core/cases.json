@@ -1,0 +1,77 @@
+{
+  "owner": "core",
+  "cases": [
+    {
+      "id": "BUG-core-1",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/core.md",
+      "repro": "repro/medium-core.mjs",
+      "source": "bugs/medium/core.md"
+    },
+    {
+      "id": "BUG-core-4",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/core.md",
+      "repro": "repro/medium-core.mjs",
+      "source": "bugs/medium/core.md"
+    },
+    {
+      "id": "BUG-core-16",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/core.md",
+      "repro": "repro/medium-core.mjs",
+      "source": "bugs/medium/core.md"
+    },
+    {
+      "id": "BUG-core-8",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs",
+      "source": "bugs/low/core-1.md"
+    },
+    {
+      "id": "BUG-core-9",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs",
+      "source": "bugs/low/core-1.md"
+    },
+    {
+      "id": "BUG-core-11",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs",
+      "source": "bugs/low/core-1.md"
+    },
+    {
+      "id": "BUG-core-12",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs",
+      "source": "bugs/low/core-1.md"
+    },
+    {
+      "id": "BUG-core-15",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs",
+      "source": "bugs/low/core-2.md"
+    },
+    {
+      "id": "BUG-core-26",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs",
+      "source": "bugs/low/core-2.md"
+    }
+  ]
+}

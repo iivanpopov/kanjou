@@ -1,0 +1,78 @@
+{
+  "owner": "plugin",
+  "cases": [
+    {
+      "id": "BUG-plugin-2",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs",
+      "source": "bugs/medium/plugin.md",
+      "environment": "Требуется настоящий watcher vite build --watch; хук в историческом репро не заменяет этот сценарий."
+    },
+    {
+      "id": "BUG-plugin-18",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs",
+      "source": "bugs/medium/plugin.md"
+    },
+    {
+      "id": "BUG-plugin-20",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs",
+      "source": "bugs/medium/plugin.md"
+    },
+    {
+      "id": "BUG-plugin-21",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs",
+      "source": "bugs/medium/plugin.md"
+    },
+    {
+      "id": "BUG-plugin-15",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs",
+      "source": "bugs/low/plugin-1.md"
+    },
+    {
+      "id": "BUG-plugin-16",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs",
+      "source": "bugs/low/plugin-1.md"
+    },
+    {
+      "id": "BUG-plugin-22",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-2.md",
+      "repro": "repro/low-plugin-2.mjs",
+      "source": "bugs/low/plugin-2.md"
+    },
+    {
+      "id": "BUG-plugin-23",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-2.md",
+      "repro": "repro/low-plugin-2.mjs",
+      "source": "bugs/low/plugin-2.md"
+    },
+    {
+      "id": "BUG-plugin-31",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/plugin-2.md",
+      "repro": "repro/low-plugin-2.mjs",
+      "source": "bugs/low/plugin-2.md"
+    }
+  ]
+}

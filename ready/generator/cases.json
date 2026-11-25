@@ -1,0 +1,125 @@
+{
+  "owner": "generator",
+  "cases": [
+    {
+      "id": "BUG-cli-27",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs",
+      "source": "bugs/medium/cli-1.md"
+    },
+    {
+      "id": "BUG-generator-1",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs",
+      "source": "bugs/medium/generator.md"
+    },
+    {
+      "id": "BUG-generator-19",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs",
+      "source": "bugs/medium/generator.md"
+    },
+    {
+      "id": "BUG-generator-26",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs",
+      "source": "bugs/medium/generator.md"
+    },
+    {
+      "id": "BUG-generator-36",
+      "severity": "medium",
+      "status": "agreed",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs",
+      "source": "bugs/medium/generator.md"
+    },
+    {
+      "id": "BUG-generator-4",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs",
+      "source": "bugs/low/generator-1.md"
+    },
+    {
+      "id": "BUG-generator-5",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs",
+      "source": "bugs/low/generator-1.md"
+    },
+    {
+      "id": "BUG-generator-7",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs",
+      "source": "bugs/low/generator-1.md"
+    },
+    {
+      "id": "BUG-generator-10",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs",
+      "source": "bugs/low/generator-1.md"
+    },
+    {
+      "id": "BUG-generator-14",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs",
+      "source": "bugs/low/generator-1.md"
+    },
+    {
+      "id": "BUG-generator-22",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs",
+      "source": "bugs/low/generator-2.md"
+    },
+    {
+      "id": "BUG-generator-23",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs",
+      "source": "bugs/low/generator-2.md"
+    },
+    {
+      "id": "BUG-generator-24",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs",
+      "source": "bugs/low/generator-2.md"
+    },
+    {
+      "id": "BUG-generator-29",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs",
+      "source": "bugs/low/generator-2.md"
+    },
+    {
+      "id": "BUG-generator-33",
+      "severity": "low",
+      "status": "agreed",
+      "report": "low/generator-3.md",
+      "repro": "repro/low-generator-3.mjs",
+      "source": "bugs/low/generator-3.md"
+    }
+  ]
+}

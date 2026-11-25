@@ -1,0 +1,585 @@
+{
+  "cases": [
+    {
+      "id": "BUG-cli-1",
+      "severity": "high",
+      "status": "review",
+      "report": "high/cli.md",
+      "repro": "repro/high-cli.mjs"
+    },
+    {
+      "id": "BUG-mf2-1",
+      "severity": "high",
+      "status": "spec-check",
+      "report": "high/mf2.md",
+      "repro": "repro/high-mf2.mjs"
+    },
+    {
+      "id": "BUG-cli-3",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-4",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-5",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-10",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-11",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-19",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/cli-1.md",
+      "repro": "repro/medium-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-33",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/cli-2.md",
+      "repro": "repro/medium-cli-2.mjs"
+    },
+    {
+      "id": "BUG-core-2",
+      "severity": "medium",
+      "status": "spec-check",
+      "report": "medium/core.md",
+      "repro": "repro/medium-core.mjs"
+    },
+    {
+      "id": "BUG-generator-34",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/generator.md",
+      "repro": "repro/medium-generator.mjs"
+    },
+    {
+      "id": "BUG-mf2-2",
+      "severity": "medium",
+      "status": "spec-check",
+      "report": "medium/mf2.md",
+      "repro": "repro/medium-mf2.mjs"
+    },
+    {
+      "id": "BUG-mf2-3",
+      "severity": "medium",
+      "status": "spec-check",
+      "report": "medium/mf2.md",
+      "repro": "repro/medium-mf2.mjs"
+    },
+    {
+      "id": "BUG-mf2-4",
+      "severity": "medium",
+      "status": "spec-check",
+      "report": "medium/mf2.md",
+      "repro": "repro/medium-mf2.mjs"
+    },
+    {
+      "id": "BUG-mf2-5",
+      "severity": "medium",
+      "status": "spec-check",
+      "report": "medium/mf2.md",
+      "repro": "repro/medium-mf2.mjs"
+    },
+    {
+      "id": "BUG-mf2-12",
+      "severity": "medium",
+      "status": "spec-check",
+      "report": "medium/mf2.md",
+      "repro": "repro/medium-mf2.mjs"
+    },
+    {
+      "id": "BUG-plugin-4",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs"
+    },
+    {
+      "id": "BUG-plugin-27",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs"
+    },
+    {
+      "id": "BUG-plugin-29",
+      "severity": "medium",
+      "status": "review",
+      "report": "medium/plugin.md",
+      "repro": "repro/medium-plugin.mjs"
+    },
+    {
+      "id": "BUG-cli-2",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-9",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-12",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-13",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-14",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-17",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-18",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-21",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-1.md",
+      "repro": "repro/low-cli-1.mjs"
+    },
+    {
+      "id": "BUG-cli-25",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs"
+    },
+    {
+      "id": "BUG-cli-26",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs"
+    },
+    {
+      "id": "BUG-cli-30",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs"
+    },
+    {
+      "id": "BUG-cli-31",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs"
+    },
+    {
+      "id": "BUG-cli-34",
+      "severity": "low",
+      "status": "review",
+      "report": "low/cli-2.md",
+      "repro": "repro/low-cli-2.mjs"
+    },
+    {
+      "id": "BUG-core-3",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs"
+    },
+    {
+      "id": "BUG-core-5",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs"
+    },
+    {
+      "id": "BUG-core-7",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs"
+    },
+    {
+      "id": "BUG-core-10",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs"
+    },
+    {
+      "id": "BUG-core-13",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs"
+    },
+    {
+      "id": "BUG-core-14",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-1.md",
+      "repro": "repro/low-core-1.mjs"
+    },
+    {
+      "id": "BUG-core-20",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs"
+    },
+    {
+      "id": "BUG-core-22",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs"
+    },
+    {
+      "id": "BUG-core-23",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs"
+    },
+    {
+      "id": "BUG-core-24",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs"
+    },
+    {
+      "id": "BUG-core-25",
+      "severity": "low",
+      "status": "review",
+      "report": "low/core-2.md",
+      "repro": "repro/low-core-2.mjs"
+    },
+    {
+      "id": "BUG-generator-6",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs"
+    },
+    {
+      "id": "BUG-generator-8",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs"
+    },
+    {
+      "id": "BUG-generator-9",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs"
+    },
+    {
+      "id": "BUG-generator-11",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs"
+    },
+    {
+      "id": "BUG-generator-12",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/generator-1.md",
+      "repro": "repro/low-generator-1.mjs"
+    },
+    {
+      "id": "BUG-generator-15",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs"
+    },
+    {
+      "id": "BUG-generator-16",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs"
+    },
+    {
+      "id": "BUG-generator-20",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs"
+    },
+    {
+      "id": "BUG-generator-21",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs"
+    },
+    {
+      "id": "BUG-generator-27",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs"
+    },
+    {
+      "id": "BUG-generator-30",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-2.md",
+      "repro": "repro/low-generator-2.mjs"
+    },
+    {
+      "id": "BUG-generator-32",
+      "severity": "low",
+      "status": "review",
+      "report": "low/generator-3.md",
+      "repro": "repro/low-generator-3.mjs"
+    },
+    {
+      "id": "BUG-mf2-6",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-7",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-8",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-9",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-10",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-13",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-14",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-15",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-16",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-17",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-1.md",
+      "repro": "repro/low-mf2-1.mjs"
+    },
+    {
+      "id": "BUG-mf2-18",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-2.md",
+      "repro": "repro/low-mf2-2.mjs"
+    },
+    {
+      "id": "BUG-mf2-19",
+      "severity": "low",
+      "status": "spec-check",
+      "report": "low/mf2-2.md",
+      "repro": "repro/low-mf2-2.mjs"
+    },
+    {
+      "id": "BUG-plugin-6",
+      "severity": "low",
+      "status": "review",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs"
+    },
+    {
+      "id": "BUG-plugin-7",
+      "severity": "low",
+      "status": "review",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs"
+    },
+    {
+      "id": "BUG-plugin-10",
+      "severity": "low",
+      "status": "review",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs"
+    },
+    {
+      "id": "BUG-plugin-12",
+      "severity": "low",
+      "status": "review",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs"
+    },
+    {
+      "id": "BUG-plugin-14",
+      "severity": "low",
+      "status": "review",
+      "report": "low/plugin-1.md",
+      "repro": "repro/low-plugin-1.mjs"
+    },
+    {
+      "id": "BUG-plugin-30",
+      "severity": "low",
+      "status": "review",
+      "report": "low/plugin-2.md",
+      "repro": "repro/low-plugin-2.mjs"
+    },
+    {
+      "id": "BUG-react-1",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs"
+    },
+    {
+      "id": "BUG-react-3",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs"
+    },
+    {
+      "id": "BUG-react-4",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs"
+    },
+    {
+      "id": "BUG-react-5",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs"
+    },
+    {
+      "id": "BUG-react-6",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs"
+    },
+    {
+      "id": "BUG-react-8",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs"
+    },
+    {
+      "id": "BUG-react-12",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-1.md",
+      "repro": "repro/low-react-1.mjs"
+    },
+    {
+      "id": "BUG-react-15",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs"
+    },
+    {
+      "id": "BUG-react-18",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs"
+    },
+    {
+      "id": "BUG-react-20",
+      "severity": "low",
+      "status": "review",
+      "report": "low/react-2.md",
+      "repro": "repro/low-react-2.mjs"
+    }
+  ]
+}
