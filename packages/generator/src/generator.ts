@@ -6,20 +6,17 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import prettier from 'prettier'
 
-import type { Config } from './config'
+import type { Config, KanjouTarget } from './config'
 
 import { compileMessage, createConstantPool, createRuntimeImports } from './compiler'
 import { KanjouMessageError } from './errors'
 import {
+  canonicalizeLocale,
   compareStrings,
   load,
+  NAMESPACE_RE,
   readAllLocales,
-  readLocaleFiles,
-  readLocaleNamespaces,
   readLocaleWatchFiles,
-  readNamespaceFiles,
-  validateReservedLocaleName,
-  validateReservedLocaleNames,
 } from './loader'
 
 export interface TypeProperty {
@@ -29,10 +26,9 @@ export interface TypeProperty {
 
 export interface DtsStructure {
   locales: string[]
-  flatLocales: string[]
   namespaces: string[]
-  localeNamespaces: Record<string, string[]>
   messages: Record<string, TypeProperty[]>
+  parts: Record<string, string[]>
 }
 
 export interface CompileResult {
@@ -47,7 +43,27 @@ export interface VirtualModule {
   watchFiles: string[]
 }
 
+export interface CompileMessagesOptions {
+  target?: KanjouTarget | undefined
+}
+
+export interface VirtualOptions {
+  internal?: boolean | undefined
+}
+
 const SIMPLE_IDENT_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/
+const BUILTIN_FUNCTIONS = new Set([
+  'string',
+  'number',
+  'integer',
+  'offset',
+  'currency',
+  'percent',
+  'unit',
+  'date',
+  'time',
+  'datetime',
+])
 
 function formatObjectKey(key: string): string {
   if (key === '__proto__') return '["__proto__"]'
@@ -58,10 +74,12 @@ function formatObjectKey(key: string): string {
 export function compileMessages(
   messages: Readonly<Record<string, string>>,
   filePath = '<inline>',
+  options?: CompileMessagesOptions,
 ): string {
+  const runtimeModule = options?.target === 'react' ? '@kanjou/react' : '@kanjou/core'
   const entries: string[] = []
   const constants = createConstantPool()
-  const runtimeImports = createRuntimeImports()
+  const runtimeImports = createRuntimeImports(runtimeModule)
 
   for (const [key, value] of Object.entries(messages)) {
     const ast = parseAndValidateMessage(value, filePath, key)
@@ -71,17 +89,6 @@ export function compileMessages(
   }
 
   return `${runtimeImports.emit()}${constants.emit()}export default {${entries.join(',')}}`
-}
-
-function isValidSegment(segment: string): boolean {
-  return (
-    segment.length > 0 &&
-    segment !== '.' &&
-    segment !== '..' &&
-    !segment.includes('/') &&
-    !segment.includes('\\') &&
-    !segment.includes('\0')
-  )
 }
 
 function parseAndValidateMessage(
@@ -107,9 +114,7 @@ interface BaseLocaleData {
   messages: Record<string, string>
   keyToFile: Map<string, string>
   locales: string[]
-  flatLocales: string[]
   namespaces: string[]
-  localeNamespaces: Record<string, string[]>
   watchFiles: string[]
 }
 
@@ -161,9 +166,7 @@ export class Generator {
     const dtsStructure = this.buildDtsStructure(
       base.messages,
       base.locales,
-      base.flatLocales,
       base.namespaces,
-      base.localeNamespaces,
       base.keyToFile,
     )
     const code = await this.dtsToString(dtsStructure)
@@ -176,16 +179,75 @@ export class Generator {
     return [outPath]
   }
 
-  async virtual(target: 'locales' | 'namespaces' | (string & {})): Promise<VirtualModule | null> {
-    if (target === 'locales') return await this.virtualLocales()
-    if (target === 'namespaces') return await this.virtualNamespaces()
-    if (target.includes('/')) return await this.virtualNamespace(target)
-    return await this.virtualLocale(target)
+  async emitVirtualDts(): Promise<string[]> {
+    if (this.config.dts === false) return []
+
+    const { layout, localeNamespaces } = await readAllLocales(this.config.localesDir)
+    const targetModule = this.config.target === 'core' ? '@kanjou/core' : '@kanjou/react'
+    const serializedModule = JSON.stringify(targetModule)
+    const outPath = path.join(this.config.dts.outDir, 'virtual.kanjou.d.ts')
+
+    let rawCode: string
+    if (layout === 'flat') {
+      rawCode = `declare module 'virtual:kanjou/locales' {
+  const locales: Record<
+    import(${serializedModule}).Locale,
+    () => Promise<{ readonly default: Readonly<Record<string, import(${serializedModule}).Message>> }>
+  >;
+  export default locales;
+}
+`
+    } else {
+      const namespaces = Array.from(
+        new Set(Object.values(localeNamespaces).flatMap((files) => files.map((file) => file.name))),
+      ).sort(compareStrings)
+
+      if (namespaces.length === 0) {
+        rawCode = '// No kanjou namespaces discovered\n'
+      } else {
+        rawCode =
+          namespaces
+            .map(
+              (ns) => `declare module ${JSON.stringify(`virtual:kanjou/namespace/${ns}`)} {
+  const locales: Record<
+    import(${serializedModule}).Locale,
+    () => Promise<{ readonly default: Readonly<Record<string, import(${serializedModule}).Message>> }>
+  >;
+  export default locales;
+}`,
+            )
+            .join('\n\n') + '\n'
+      }
+    }
+
+    const code = await this.formatDtsCode(rawCode)
+    const existing = await fs.readFile(outPath, 'utf-8').catch(() => undefined)
+    if (existing !== code) {
+      await this.writeFile(outPath, code)
+    }
+    return [outPath]
   }
 
-  private async virtualLocales(): Promise<VirtualModule> {
-    const localeFiles = await readLocaleFiles(this.config.localesDir)
-    validateReservedLocaleNames(localeFiles)
+  async virtual(
+    target: 'locales' | `namespace/${string}` | (string & {}),
+    options?: VirtualOptions,
+  ): Promise<VirtualModule | null> {
+    if (target === 'locales') return await this.virtualLocales()
+    if (target.startsWith('namespace/')) {
+      return await this.virtualNamespaceRoute(target.slice('namespace/'.length))
+    }
+    if (options?.internal && target.startsWith('__internal/locale/')) {
+      return await this.virtualInternalLocale(target.slice('__internal/locale/'.length))
+    }
+    if (options?.internal && target.startsWith('__internal/namespace/')) {
+      return await this.virtualInternalNamespace(target.slice('__internal/namespace/'.length))
+    }
+    return null
+  }
+
+  private async virtualLocales(): Promise<VirtualModule | null> {
+    const { layout, localeFiles } = await readAllLocales(this.config.localesDir)
+    if (layout !== 'flat') return null
     const locales = localeFiles.map((file) => file.name)
     return {
       code: this.virtualLocalesToString(locales),
@@ -193,62 +255,75 @@ export class Generator {
     }
   }
 
-  private async virtualNamespaces(): Promise<VirtualModule> {
-    const localeNamespaces = await readLocaleNamespaces(this.config.localesDir)
-    validateReservedLocaleNames([], Object.keys(localeNamespaces), this.config.localesDir)
-    const watchFiles = Object.values(localeNamespaces).flatMap((files) =>
-      files.map((file) => file.absolute),
+  private async virtualNamespaceRoute(namespaceName: string): Promise<VirtualModule | null> {
+    if (!NAMESPACE_RE.test(namespaceName)) return null
+    const { layout, locales, localeNamespaces } = await readAllLocales(this.config.localesDir)
+    if (layout !== 'namespace') return null
+
+    const matchingLocales: string[] = []
+    const watchFiles: string[] = []
+    for (const locale of locales) {
+      const file = (localeNamespaces[locale] ?? []).find((entry) => entry.name === namespaceName)
+      if (file) {
+        matchingLocales.push(locale)
+        watchFiles.push(file.absolute)
+      }
+    }
+
+    if (matchingLocales.length === 0) return null
+
+    const entries = matchingLocales.map(
+      (locale) =>
+        `  [${JSON.stringify(locale)}]: () => import(${JSON.stringify(`virtual:kanjou/__internal/namespace/${locale}/${namespaceName}`)})`,
     )
     return {
-      code: this.virtualNamespacesToString(localeNamespaces),
+      code: `export default {\n${entries.join(',\n')}\n}`,
       watchFiles,
     }
   }
 
-  private async virtualNamespace(target: string): Promise<VirtualModule | null> {
-    const segments = target.split('/')
-    const [locale, namespace] = segments
-    if (
-      segments.length !== 2 ||
-      locale === undefined ||
-      namespace === undefined ||
-      !isValidSegment(locale) ||
-      !isValidSegment(namespace)
-    ) {
+  private async virtualInternalLocale(localeRaw: string): Promise<VirtualModule | null> {
+    let locale: string
+    try {
+      locale = canonicalizeLocale(localeRaw)
+    } catch {
       return null
     }
-
-    validateReservedLocaleName(locale, target)
-
-    const nsFiles = await readNamespaceFiles(this.config.localesDir, locale)
-    const nsFile = nsFiles.find((file) => file.name === namespace)
-    if (!nsFile) return null
-
-    const [messages, watchFiles] = await Promise.all([
-      load(nsFile),
-      readLocaleWatchFiles(this.config.localesDir, locale),
-    ])
-
-    return {
-      code: this.compileMessagesToCode(messages, nsFile.relative),
-      watchFiles: watchFiles.length > 0 ? watchFiles : [nsFile.absolute],
-    }
-  }
-
-  private async virtualLocale(locale: string): Promise<VirtualModule | null> {
-    const localeFiles = await readLocaleFiles(this.config.localesDir)
-    validateReservedLocaleNames(localeFiles)
+    const { layout, localeFiles } = await readAllLocales(this.config.localesDir)
+    if (layout !== 'flat') return null
     const localeFile = localeFiles.find((file) => file.name === locale)
     if (!localeFile) return null
 
-    const [messages, nestedWatchFiles] = await Promise.all([
-      load(localeFile),
-      readLocaleWatchFiles(this.config.localesDir, locale),
-    ])
-
+    const messages = await load(localeFile)
     return {
       code: this.compileMessagesToCode(messages, localeFile.relative),
-      watchFiles: [localeFile.absolute, ...nestedWatchFiles],
+      watchFiles: [localeFile.absolute],
+    }
+  }
+
+  private async virtualInternalNamespace(target: string): Promise<VirtualModule | null> {
+    const slash = target.indexOf('/')
+    if (slash === -1) return null
+    const localeRaw = target.slice(0, slash)
+    const namespaceRaw = target.slice(slash + 1)
+    if (!NAMESPACE_RE.test(namespaceRaw)) return null
+
+    let locale: string
+    try {
+      locale = canonicalizeLocale(localeRaw)
+    } catch {
+      return null
+    }
+
+    const { layout, localeNamespaces } = await readAllLocales(this.config.localesDir)
+    if (layout !== 'namespace') return null
+    const nsFile = (localeNamespaces[locale] ?? []).find((file) => file.name === namespaceRaw)
+    if (!nsFile) return null
+
+    const messages = await load(nsFile)
+    return {
+      code: this.compileMessagesToCode(messages, nsFile.relative),
+      watchFiles: [nsFile.absolute],
     }
   }
 
@@ -283,27 +358,17 @@ export class Generator {
       }
     }
 
-    const flatLocales = localeFiles.map((file) => file.name)
-    const sortedLocaleNamespaces: Record<string, string[]> = Object.create(null)
-    for (const [locale, files] of Object.entries(localeNamespaces).sort(([a], [b]) =>
-      compareStrings(a, b),
-    )) {
-      sortedLocaleNamespaces[locale] = files.map((file) => file.name)
-    }
-
     return {
       messages,
       keyToFile,
       locales,
-      flatLocales,
       namespaces,
-      localeNamespaces: sortedLocaleNamespaces,
       watchFiles: Array.from(watchSet),
     }
   }
 
   private compileMessagesToCode(messages: Record<string, string>, filePath: string): string {
-    return compileMessages(messages, filePath)
+    return compileMessages(messages, filePath, { target: this.config.target })
   }
 
   private async writeFile(filePath: string, content: string): Promise<void> {
@@ -317,7 +382,7 @@ export class Generator {
     inputFilePath: string,
   ): Promise<string> {
     const code = this.compileMessagesToCode(messages, inputFilePath)
-    const outPath = path.join(this.config.compile.outDir, `${relativeName}.js`)
+    const outPath = path.join(this.config.compile.outDir, `${relativeName}.mjs`)
     await this.writeFile(outPath, code)
     return outPath
   }
@@ -325,12 +390,11 @@ export class Generator {
   private buildDtsStructure(
     messages: Record<string, string>,
     locales: string[],
-    flatLocales: string[],
     namespaces: string[],
-    localeNamespaces: Record<string, string[]>,
     keyToFile?: ReadonlyMap<string, string>,
   ): DtsStructure {
     const dtsMessages: Record<string, TypeProperty[]> = Object.create(null)
+    const dtsParts: Record<string, string[]> = Object.create(null)
 
     const resolveType = (functionRef?: { name: string }): string =>
       functionRef ? `{ __fn: ${JSON.stringify(functionRef.name)} }` : 'DefaultMessageValue'
@@ -340,6 +404,7 @@ export class Generator {
       const ast = parseAndValidateMessage(message, filePath, key)
       const values = new Map<string, TypeProperty>()
       const locals = new Set<string>()
+      const customFns = new Set<string>()
 
       const recordVariable = (name: string, functionRef?: { name: string }): void => {
         if (locals.has(name)) return
@@ -361,6 +426,9 @@ export class Generator {
           return undefined
         },
         expression(expr) {
+          if (expr.functionRef && !BUILTIN_FUNCTIONS.has(expr.functionRef.name)) {
+            customFns.add(expr.functionRef.name)
+          }
           if (expr.arg?.type === 'variable') {
             recordVariable(expr.arg.name, expr.functionRef)
           }
@@ -373,44 +441,41 @@ export class Generator {
       })
 
       dtsMessages[key] = Array.from(values.values())
+      if (customFns.size > 0) {
+        dtsParts[key] = Array.from(customFns).sort(compareStrings)
+      }
     }
 
     return {
       locales,
-      flatLocales,
       namespaces,
-      localeNamespaces,
       messages: dtsMessages,
+      parts: dtsParts,
     }
   }
 
+  private async formatDtsCode(code: string): Promise<string> {
+    if (this.config.prettier === false) return code
+
+    const prettierOptions: PrettierOptions = {
+      parser: 'typescript',
+      ...(typeof this.config.prettier === 'object' ? this.config.prettier : {}),
+    }
+
+    return await prettier.format(code, prettierOptions)
+  }
+
   private async dtsToString(dts: DtsStructure): Promise<string> {
-    const targetModule = this.config.dts === false ? '@kanjou/react' : this.config.dts.module
+    const targetModule = this.config.target === 'core' ? '@kanjou/core' : '@kanjou/react'
     const serializedModule = JSON.stringify(targetModule)
 
     const localeType = dts.locales.length
       ? dts.locales.map((locale) => JSON.stringify(locale)).join(' | ')
       : 'never'
 
-    const flatLocaleType = dts.flatLocales.length
-      ? dts.flatLocales.map((locale) => JSON.stringify(locale)).join(' | ')
-      : 'never'
-
     const namespaceLine = dts.namespaces.length
       ? `namespace: ${dts.namespaces.map((ns) => JSON.stringify(ns)).join(' | ')};`
       : ''
-
-    const localeNamespaceEntries = Object.entries(dts.localeNamespaces).map(
-      ([locale, namespaces]) => {
-        const nsUnion = namespaces.length
-          ? namespaces.map((ns) => JSON.stringify(ns)).join(' | ')
-          : 'never'
-        return `${JSON.stringify(locale)}: ${nsUnion}`
-      },
-    )
-    const localeNamespacesType = localeNamespaceEntries.length
-      ? `{ ${localeNamespaceEntries.join('; ')} }`
-      : '{}'
 
     const messageProperties = Object.entries(dts.messages).map(([key, properties]) => {
       const propertiesString = properties
@@ -424,53 +489,35 @@ export class Generator {
       return `  ${JSON.stringify(key)}: { ${propertiesString} }`
     })
 
-    const clientTypes =
-      targetModule === '@kanjou/core' ? '@kanjou/plugin/client/core' : '@kanjou/plugin/client'
+    const partsEntries = Object.entries(dts.parts).map(([key, fnNames]) => {
+      const fnUnion = fnNames.map((fn) => JSON.stringify(fn)).join(' | ')
+      return `  ${JSON.stringify(key)}: ${fnUnion}`
+    })
+    const partsBlock = partsEntries.length ? `parts: {\n${partsEntries.join('\n')}\n};` : ''
 
     const code = `
-      /// <reference types="${clientTypes}" />
+import type { DefaultMessageValue } from ${serializedModule};
 
-      import type { DefaultMessageValue } from ${serializedModule};
-
-      declare module ${serializedModule} {
-        export interface Register {
-          locale: ${localeType};
-          flatLocales: ${flatLocaleType};
-          ${namespaceLine}
-          localeNamespaces: ${localeNamespacesType};
-          messages: {
-            ${messageProperties.join('\n')}
-          };
-        }
-      }
+declare module ${serializedModule} {
+  export interface Register {
+    locale: ${localeType};
+    ${namespaceLine}
+    messages: {
+${messageProperties.join('\n')}
+    };
+    ${partsBlock}
+  }
+}
 `
 
-    if (this.config.prettier === false) return code
-
-    const prettierOptions: PrettierOptions = {
-      parser: 'typescript',
-      ...(typeof this.config.prettier === 'object' ? this.config.prettier : {}),
-    }
-
-    return await prettier.format(code, prettierOptions)
+    return await this.formatDtsCode(code)
   }
 
   private virtualLocalesToString(locales: string[]): string {
     const entries = locales.map(
       (locale) =>
-        `  [${JSON.stringify(locale)}]: () => import(${JSON.stringify(`virtual:kanjou/${locale}`)}).then((module) => module.default)`,
+        `  [${JSON.stringify(locale)}]: () => import(${JSON.stringify(`virtual:kanjou/__internal/locale/${locale}`)})`,
     )
     return `export default {\n${entries.join(',\n')}\n}`
-  }
-
-  private virtualNamespacesToString(localeNamespaces: Record<string, { name: string }[]>): string {
-    const localeEntries = Object.entries(localeNamespaces).map(([locale, files]) => {
-      const nsEntries = files.map(
-        (file) =>
-          `    [${JSON.stringify(file.name)}]: () => import(${JSON.stringify(`virtual:kanjou/${locale}/${file.name}`)}).then((module) => module.default)`,
-      )
-      return `  [${JSON.stringify(locale)}]: {\n${nsEntries.join(',\n')}\n  }`
-    })
-    return `export default {\n${localeEntries.join(',\n')}\n}`
   }
 }

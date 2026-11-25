@@ -240,9 +240,9 @@ it('Should interpolate multiple variables in a single message', () => {
   expect(tEn('simple.multiple', { first: 'One', second: 'Two' })).toBe('One and Two')
 })
 
-it('Should resolve nested dotted object paths and flat dotted keys', () => {
+it('Should resolve flat dotted keys without nested object traversal', () => {
   expect(tEn.unsafe('simple.dotted', { user: { profile: { name: 'Nested' } } })).toBe(
-    'Hello, Nested!',
+    'Hello, {$user.profile.name}!',
   )
   expect(tEn('simple.dotted', { 'user.profile.name': 'Flat' })).toBe('Hello, Flat!')
 })
@@ -1221,7 +1221,8 @@ caf\u00e9 {{Matched: {$word}}}
     expect(t.unsafe('nameLen', { name: 'Ada' })).toBe('{$name.length}')
     expect(t.unsafe('numCtor', { a: 42 })).toBe('{$a.constructor}')
     expect(t.unsafe('numMethod', { n: 42 })).toBe('{$n.toFixed}')
-    expect(t.unsafe('arrLen', { arr: ['a', 'b', 'c'] })).toBe('3')
+    expect(t.unsafe('arrLen', { arr: ['a', 'b', 'c'] })).toBe('{$arr.length}')
+    expect(t.unsafe('arrLen', { 'arr.length': 3 })).toBe('3')
     expect(t.unsafe('objProto', { obj: {} })).toBe('{$obj.toString}')
   })
 

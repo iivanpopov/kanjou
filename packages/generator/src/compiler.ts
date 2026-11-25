@@ -4,8 +4,6 @@ const SIMPLE_IDENT_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/
 const TEMPLATE_ESCAPE_RE = /[\\`\r\n]|\$\{/g
 const TEMPLATE_OPEN = '$' + '{'
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
-const DOTTED_GET_HELPER =
-  '(o,p)=>{if(!o||typeof o!=="object")return;if(Object.hasOwn(o,p)&&o[p]!==undefined)return o[p];let c=o,s=0;for(let i=0;i<=p.length;i++){if(i===p.length||p.charCodeAt(i)===46){const k=p.slice(s,i);if(!c||typeof c!=="object"||!Object.hasOwn(c,k))return;c=c[k];s=i+1}}return c}'
 
 const TEMPLATE_ESCAPES: Readonly<Record<string, string>> = {
   '\\': '\\\\',
@@ -160,7 +158,9 @@ const RUNTIME_IMPORT_SPECS: Record<RuntimeHelperName, readonly [exported: string
     parts: ['rtParts', '_rpts'],
   }
 
-export function createRuntimeImports() {
+export function createRuntimeImports(
+  runtimeModule: '@kanjou/core' | '@kanjou/react' = '@kanjou/core',
+) {
   const used = new Set<RuntimeHelperName>()
   return {
     use(this: void, name: RuntimeHelperName): string {
@@ -176,7 +176,7 @@ export function createRuntimeImports() {
           return `${exported} as ${alias}`
         })
         .join(',')
-      return `import {${specifiers}} from '@kanjou/core';\n`
+      return `import {${specifiers}} from '${runtimeModule}';\n`
     },
   }
 }
@@ -223,9 +223,8 @@ function buildOwnRootAccess(name: string): string {
   return SIMPLE_IDENT_RE.test(name) ? `v?.${name}` : `v?.[${key}]`
 }
 
-function buildVarAccess(name: string, hoist: CompileContext['hoist']): string {
-  if (!name.includes('.')) return buildOwnRootAccess(name)
-  return `${hoist(DOTTED_GET_HELPER)}(v,${JSON.stringify(name)})`
+function buildVarAccess(name: string, _hoist?: CompileContext['hoist']): string {
+  return buildOwnRootAccess(name)
 }
 
 function isSimplePatternMessage(ast: Model.Message): boolean {

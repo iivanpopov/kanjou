@@ -93,9 +93,10 @@ function callResolveId(
   plugin: UnpluginOptions,
   ctx: UnpluginBuildContext & UnpluginContext,
   id: string,
+  importer?: string,
 ): unknown {
   assert.ok(plugin.resolveId)
-  return plugin.resolveId.call(ctx, id, undefined, { isEntry: false })
+  return plugin.resolveId.call(ctx, id, importer, { isEntry: false })
 }
 
 async function callLoad(
@@ -244,30 +245,32 @@ async function setupTscProject(projectDir: string): Promise<void> {
   )
 }
 
-await it('Should reject virtual:kanjou/functions and virtual:kanjou/fn/* with KanjouPluginError and fail tsc check', async () => {
+await it('Should reject removed virtual routes and verify virtual.kanjou.d.ts with tsc', async () => {
   await withTempDir(async (dir) => {
     const localesDir = path.join(dir, 'locales')
+    const dtsDir = path.join(dir, 'generated')
     await fs.mkdir(localesDir, { recursive: true })
     await fs.writeFile(path.join(localesDir, 'en.ts'), 'export default { hi: "Hi" }', 'utf-8')
 
-    const plugin = createPlugin({ localesDir, dts: false })
+    const plugin = createPlugin({ target: 'react', localesDir, dts: { outDir: dtsDir } })
     const ctx = createContexts()
+    await callBuildStart(plugin, ctx.buildContext)
 
-    const badIds = [
+    const badPluginIds = [
       '\0virtual:kanjou/functions',
       '\0virtual:kanjou/functions?t=1',
       '\0virtual:kanjou/fn/number',
       '\0virtual:kanjou/fn/date?t=2',
+      '\0virtual:kanjou/namespaces',
     ]
     await Promise.all(
-      badIds.map((badId) =>
+      badPluginIds.map((badId) =>
         assert.rejects(
           async () => {
             await callLoad(plugin, ctx.pluginContext, badId)
           },
           (err: unknown) => {
             assert.ok(err instanceof KanjouPluginError)
-            assert.match(err.message, /removed in favour of AOT-compiled built-in functions/)
             assert.ok(err.virtualId)
             return true
           },
@@ -275,11 +278,15 @@ await it('Should reject virtual:kanjou/functions and virtual:kanjou/fn/* with Ka
       ),
     )
 
+    await assert.rejects(async () => {
+      await callLoad(plugin, ctx.pluginContext, '\0virtual:kanjou/en')
+    })
+
     await setupTscProject(dir)
     await fs.mkdir(path.join(dir, 'src'), { recursive: true })
     await fs.writeFile(
       path.join(dir, 'src', 'good.ts'),
-      `/// <reference types="@kanjou/plugin/client" />\nimport en from 'virtual:kanjou/en'\nexport const msg = en['hi']\n`,
+      `import locales from 'virtual:kanjou/locales'\nexport const loadEn = locales['en']\n`,
       'utf-8',
     )
     const goodResult = await runTscNoEmit(dir)
@@ -287,13 +294,13 @@ await it('Should reject virtual:kanjou/functions and virtual:kanjou/fn/* with Ka
 
     await fs.writeFile(
       path.join(dir, 'src', 'bad.ts'),
-      `/// <reference types="@kanjou/plugin/client" />\nimport functions from 'virtual:kanjou/functions'\nconst v: Readonly<Record<string, unknown>> = functions\nexport default v\n`,
+      `import functions from 'virtual:kanjou/functions'\nexport default functions\n`,
       'utf-8',
     )
 
     const result = await runTscNoEmit(dir)
     assert.equal(result.ok, false)
-    assert.match(result.output, /TS2322|not assignable to type/)
+    assert.match(result.output, /TS2307|Cannot find module/)
   })
 })
 
@@ -304,14 +311,18 @@ await it('Should resolve query-suffixed virtual ids and invalidate tracked Vite 
     const enPath = path.join(localesDir, 'en.ts')
     const configPath = path.join(dir, 'kanjou.config.json')
     await fs.writeFile(enPath, 'export default { hello: "Hello" }', 'utf-8')
-    await fs.writeFile(configPath, JSON.stringify({ localesDir: './locales' }), 'utf-8')
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ target: 'react', localesDir: './locales' }),
+      'utf-8',
+    )
 
     const plugin = createPlugin()
     await callViteConfigResolved(plugin, dir)
 
     const { graph, modules, invalidatedIds } = createMockModuleGraph()
-    const queriedId = '\0virtual:kanjou/en?t=12345'
-    const baseId = '\0virtual:kanjou/en'
+    const queriedId = '\0virtual:kanjou/__internal/locale/en?t=12345'
+    const baseId = '\0virtual:kanjou/__internal/locale/en'
     const localesId = '\0virtual:kanjou/locales'
 
     const queriedMod = createPartialStub<ViteEnvModule>({ id: queriedId })
@@ -330,12 +341,22 @@ await it('Should resolve query-suffixed virtual ids and invalidate tracked Vite 
     const ctx = createContexts()
     await callBuildStart(plugin, ctx.buildContext)
 
-    assert.equal(callResolveId(plugin, ctx.pluginContext, 'virtual:kanjou/en?t=12345'), queriedId)
+    assert.equal(
+      callResolveId(
+        plugin,
+        ctx.pluginContext,
+        'virtual:kanjou/__internal/locale/en?t=12345',
+        localesId,
+      ),
+      queriedId,
+    )
     const enCode = await callLoad(plugin, ctx.pluginContext, queriedId)
     assert.equal(typeof enCode, 'string')
     assert.match(enCode as string, /"Hello"/)
 
-    await callLoad(plugin, ctx.pluginContext, localesId)
+    const localesCode = (await callLoad(plugin, ctx.pluginContext, localesId)) as string
+    assert.match(localesCode, /import\("virtual:kanjou\/__internal\/locale\/en"\)/)
+    assert.doesNotMatch(localesCode, /\.then\(/)
 
     await callWatchChange(plugin, ctx.buildContext, enPath, 'update')
     assert.ok(invalidatedIds.includes(baseId))
@@ -378,11 +399,11 @@ await it('Should invalidate legacy Vite moduleGraph when server.environments is 
     const enPath = path.join(localesDir, 'en.ts')
     await fs.writeFile(enPath, 'export default { hello: "Hello" }', 'utf-8')
 
-    const plugin = createPlugin({ localesDir: './locales', dts: false })
+    const plugin = createPlugin({ target: 'react', localesDir: './locales', dts: false })
     await callViteConfigResolved(plugin, dir)
 
     const { graph, modules, invalidatedIds } = createMockLegacyGraph()
-    const baseId = '\0virtual:kanjou/en'
+    const baseId = '\0virtual:kanjou/__internal/locale/en'
     modules.set(baseId, createPartialStub<ViteLegacyModule>({ id: baseId }))
 
     await callViteConfigureServer(plugin, {
@@ -413,6 +434,7 @@ await it('Should resolve config, localesDir, and dts.outDir relative to project 
       await fs.writeFile(
         path.join(projectRoot, 'kanjou.config.json'),
         JSON.stringify({
+          target: 'react',
           localesDir: './i18n',
           dts: { outDir: './types-out' },
         }),
@@ -444,7 +466,7 @@ await it('Should exclude dts.outDir inside localesDir so repeated buildStart run
     await fs.mkdir(localesDir, { recursive: true })
     await fs.writeFile(path.join(localesDir, 'en.ts'), 'export default { hi: "Hi" }', 'utf-8')
 
-    const plugin = createPlugin({ localesDir, dts: { outDir: localesDir } })
+    const plugin = createPlugin({ target: 'react', localesDir, dts: { outDir: localesDir } })
     const ctx = createContexts()
 
     await callBuildStart(plugin, ctx.buildContext)
@@ -482,7 +504,11 @@ await it('Should trigger emitDts for a symlinked localesDir when a file inside t
     )
     await fs.symlink(realLocalesDir, linkLocalesDir, 'dir')
 
-    const plugin = createPlugin({ localesDir: linkLocalesDir, dts: { outDir: dtsDir } })
+    const plugin = createPlugin({
+      target: 'react',
+      localesDir: linkLocalesDir,
+      dts: { outDir: dtsDir },
+    })
     await callViteConfigResolved(plugin, dir)
     const ctx = createContexts()
     await callBuildStart(plugin, ctx.buildContext)
@@ -511,7 +537,11 @@ await it('Should watch an out-of-root localesDir and invalidate the locales virt
         'utf-8',
       )
 
-      const plugin = createPlugin({ localesDir: outsideLocales, dts: { outDir: dtsDir } })
+      const plugin = createPlugin({
+        target: 'react',
+        localesDir: outsideLocales,
+        dts: { outDir: dtsDir },
+      })
       await callViteConfigResolved(plugin, projectRoot)
 
       const watcherAdded: string[] = []
@@ -545,18 +575,12 @@ await it('Should watch an out-of-root localesDir and invalidate the locales virt
   })
 })
 
-await it('Should enforce FlatLocale and LocaleNamespaces in client.d.ts and client-core.d.ts for mixed locales', async () => {
+await it('Should emit virtual.kanjou.d.ts for namespace layout and enforce target Register without FlatLocale', async () => {
   await withTempDir(async (dir) => {
     const localesDir = path.join(dir, 'locales')
     const dtsDir = path.join(dir, 'generated')
     await fs.mkdir(path.join(localesDir, 'en'), { recursive: true })
     await fs.mkdir(path.join(localesDir, 'uk'), { recursive: true })
-    await fs.writeFile(path.join(localesDir, 'en.ts'), 'export default { hello: "Hello" }', 'utf-8')
-    await fs.writeFile(
-      path.join(localesDir, 'ru.ts'),
-      'export default { hello: "Привет" }',
-      'utf-8',
-    )
     await fs.writeFile(
       path.join(localesDir, 'en', 'common.ts'),
       'export default { save: "Save" }',
@@ -568,7 +592,7 @@ await it('Should enforce FlatLocale and LocaleNamespaces in client.d.ts and clie
       'utf-8',
     )
 
-    const plugin = createPlugin({ localesDir, dts: { outDir: dtsDir } })
+    const plugin = createPlugin({ target: 'react', localesDir, dts: { outDir: dtsDir } })
     const ctx = createContexts()
     await callBuildStart(plugin, ctx.buildContext)
 
@@ -577,12 +601,9 @@ await it('Should enforce FlatLocale and LocaleNamespaces in client.d.ts and clie
 
     await fs.writeFile(
       path.join(dir, 'src', 'valid.ts'),
-      `import locales from 'virtual:kanjou/locales'
-import namespaces from 'virtual:kanjou/namespaces'
-export const p1 = locales['en']()
-export const p2 = locales['ru']()
-export const p3 = namespaces['en']['common']()
-export const p4 = namespaces['uk']['common']()
+      `import common from 'virtual:kanjou/namespace/common'
+export const p1 = common['en']()
+export const p2 = common['uk']()
 `,
       'utf-8',
     )
@@ -590,17 +611,17 @@ export const p4 = namespaces['uk']['common']()
     assert.equal(validResult.ok, true, validResult.output)
 
     await fs.writeFile(
-      path.join(dir, 'src', 'invalid-flat.ts'),
-      `import locales from 'virtual:kanjou/locales'\nexport const bad = locales['uk']()\n`,
+      path.join(dir, 'src', 'invalid-locale.ts'),
+      `import common from 'virtual:kanjou/namespace/common'\nexport const bad = common['fr']()\n`,
       'utf-8',
     )
-    const invalidFlatResult = await runTscNoEmit(dir)
-    assert.equal(invalidFlatResult.ok, false)
+    const invalidLocaleResult = await runTscNoEmit(dir)
+    assert.equal(invalidLocaleResult.ok, false)
 
-    await fs.rm(path.join(dir, 'src', 'invalid-flat.ts'))
+    await fs.rm(path.join(dir, 'src', 'invalid-locale.ts'))
     await fs.writeFile(
       path.join(dir, 'src', 'invalid-ns.ts'),
-      `import namespaces from 'virtual:kanjou/namespaces'\nexport const bad = namespaces['ru']['common']()\n`,
+      `import namespaces from 'virtual:kanjou/namespaces'\nexport default namespaces\n`,
       'utf-8',
     )
     const invalidNsResult = await runTscNoEmit(dir)
@@ -608,8 +629,9 @@ export const p4 = namespaces['uk']['common']()
 
     await fs.rm(path.join(dir, 'src', 'invalid-ns.ts'))
     const corePlugin = createPlugin({
+      target: 'core',
       localesDir,
-      dts: { outDir: dtsDir, module: '@kanjou/core' },
+      dts: { outDir: dtsDir },
     })
     await callBuildStart(corePlugin, ctx.buildContext)
     const coreValidResult = await runTscNoEmit(dir)
@@ -628,8 +650,10 @@ await it('Should handle Windows-style separator mismatches between file paths an
     emitRoots.push(this.config.localesDir)
     return Promise.resolve([])
   })
+  t.mock.method(Generator.prototype, 'emitVirtualDts', () => Promise.resolve([]))
 
   const plugin = createPlugin({
+    target: 'react',
     localesDir: './locales',
     dts: { outDir: './generated' },
   })
@@ -658,6 +682,7 @@ await it('Should skip emitDts for unrelated files and non-base locale edits whil
     await fs.writeFile(notesPath, 'some notes', 'utf-8')
 
     const plugin = createPlugin({
+      target: 'react',
       baseLocale: 'en',
       localesDir,
       dts: { outDir: dtsDir },

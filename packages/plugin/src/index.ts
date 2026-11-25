@@ -1,10 +1,11 @@
-import type { ConfigInput } from '@kanjou/generator'
+import type { Config, ConfigInput } from '@kanjou/generator'
 import type { UnpluginFactory, UnpluginInstance } from 'unplugin'
 
 import {
   CONFIG_FILENAME,
   Generator,
   getConfig,
+  KanjouConfigError,
   LOCALE_EXTENSIONS,
   readAllLocales,
 } from '@kanjou/generator'
@@ -21,7 +22,8 @@ export type { KanjouPluginErrorOptions } from './errors'
 const VIRTUAL_PREFIX = 'virtual:kanjou/'
 const RESOLVED_PREFIX = '\0' + VIRTUAL_PREFIX
 const LOCALES_VIRTUAL_ID = `${RESOLVED_PREFIX}locales`
-const NAMESPACES_VIRTUAL_ID = `${RESOLVED_PREFIX}namespaces`
+const NAMESPACE_ROUTE_PREFIX = `${RESOLVED_PREFIX}namespace/`
+const INTERNAL_ROUTE_PREFIX = `${VIRTUAL_PREFIX}__internal/`
 
 interface ViteModuleGraphLike<TNode = object> {
   getModuleById(id: string): TNode | undefined
@@ -72,6 +74,13 @@ function extractLocaleFromRelative(relPath: string): string {
   return path.parse(relPath).name
 }
 
+function extractNamespaceFromRelative(relPath: string): string | undefined {
+  const normalized = relPath.replaceAll('\\', '/')
+  const slashIndex = normalized.indexOf('/')
+  if (slashIndex === -1) return undefined
+  return path.parse(normalized.slice(slashIndex + 1)).name
+}
+
 function invalidateGraphModules<TNode>(
   graph: ViteModuleGraphLike<TNode>,
   virtualIds: readonly string[],
@@ -87,12 +96,33 @@ function invalidateGraphModules<TNode>(
 export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false> = (options) => {
   let rootDir = process.cwd()
   let configFilePath = path.resolve(rootDir, CONFIG_FILENAME)
-  let config = getConfig(options, rootDir)
-  let generator = new Generator(config)
-  let realLocalesDir = toRealPath(config.localesDir)
+  let config: Config | undefined
+  let generator: Generator | undefined
+  let realLocalesDir = ''
+
+  try {
+    config = getConfig(options, rootDir)
+    generator = new Generator(config)
+    realLocalesDir = toRealPath(config.localesDir)
+  } catch (err) {
+    // Allow Vite configResolved to provide project root when kanjou.config.json is not in cwd
+    if (!(err instanceof KanjouConfigError) || existsSync(configFilePath) || options?.target) {
+      throw err
+    }
+  }
+
   const virtualDeps = new Map<string, Set<string>>()
   let knownLocaleFiles = new Set<string>()
   let viteServer: ViteDevServerLike | undefined
+
+  function ensureInitialized(): { config: Config; generator: Generator } {
+    if (!config || !generator) {
+      config = getConfig(options, rootDir)
+      generator = new Generator(config)
+      realLocalesDir = toRealPath(config.localesDir)
+    }
+    return { config, generator }
+  }
 
   function reloadConfig(nextRootDir: string): void {
     rootDir = path.resolve(nextRootDir)
@@ -106,8 +136,9 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
   }
 
   async function syncKnownFiles(): Promise<void> {
+    const { config: currentConfig } = ensureInitialized()
     try {
-      const { localeFiles, localeNamespaces } = await readAllLocales(config.localesDir)
+      const { localeFiles, localeNamespaces } = await readAllLocales(currentConfig.localesDir)
       const next = new Set<string>()
       for (const file of localeFiles) {
         next.add(toRealPath(file.absolute))
@@ -130,17 +161,33 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
   ): string[] {
     if (isConfig) return [...virtualDeps.keys()]
 
-    const changedLocaleVid = isInsideDir(realLocalesDir, changedRealPath)
-      ? `${RESOLVED_PREFIX}${extractLocaleFromRelative(path.relative(realLocalesDir, changedRealPath))}`
+    const rel = isInsideDir(realLocalesDir, changedRealPath)
+      ? path.relative(realLocalesDir, changedRealPath)
       : undefined
+    const changedLocale = rel !== undefined ? extractLocaleFromRelative(rel) : undefined
+    const changedNamespace = rel !== undefined ? extractNamespaceFromRelative(rel) : undefined
+
+    const changedInternalLocaleVid =
+      changedLocale !== undefined && changedNamespace === undefined
+        ? `${RESOLVED_PREFIX}__internal/locale/${changedLocale}`
+        : undefined
+    const changedInternalNsVid =
+      changedLocale !== undefined && changedNamespace !== undefined
+        ? `${RESOLVED_PREFIX}__internal/namespace/${changedLocale}/${changedNamespace}`
+        : undefined
+    const changedNamespaceRouteVid =
+      changedNamespace !== undefined ? `${NAMESPACE_ROUTE_PREFIX}${changedNamespace}` : undefined
 
     const affected: string[] = []
     for (const [vid, deps] of virtualDeps) {
       const baseVid = stripVirtualQuery(vid)
       if (
         deps.has(changedRealPath) ||
-        (isStructural && (baseVid === LOCALES_VIRTUAL_ID || baseVid === NAMESPACES_VIRTUAL_ID)) ||
-        (changedLocaleVid !== undefined && baseVid === changedLocaleVid)
+        (isStructural &&
+          (baseVid === LOCALES_VIRTUAL_ID ||
+            (changedNamespaceRouteVid !== undefined && baseVid === changedNamespaceRouteVid))) ||
+        (changedInternalLocaleVid !== undefined && baseVid === changedInternalLocaleVid) ||
+        (changedInternalNsVid !== undefined && baseVid === changedInternalNsVid)
       ) {
         affected.push(vid)
       }
@@ -168,16 +215,24 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
     enforce: 'pre',
 
     async buildStart() {
+      const { config: currentConfig, generator: currentGenerator } = ensureInitialized()
       this.addWatchFile(configFilePath)
       this.addWatchFile(realLocalesDir)
       await syncKnownFiles()
-      if (config.dts !== false) {
-        await generator.emitDts()
+      if (currentConfig.dts !== false) {
+        await currentGenerator.emitDts()
+        await currentGenerator.emitVirtualDts()
       }
     },
 
-    resolveId(id) {
+    resolveId(id, importer) {
       if (id.startsWith(VIRTUAL_PREFIX)) {
+        if (id.startsWith(INTERNAL_ROUTE_PREFIX) && !importer?.startsWith(RESOLVED_PREFIX)) {
+          throw new KanjouPluginError(
+            `Internal virtual module "${id}" cannot be imported directly${importer ? ` from "${importer}"` : ''}.`,
+            { virtualId: id },
+          )
+        }
         return '\0' + id
       }
     },
@@ -185,12 +240,14 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
     async load(id) {
       if (!id.startsWith(RESOLVED_PREFIX)) return
 
+      const { generator: currentGenerator } = ensureInitialized()
       const rawTarget = id.slice(RESOLVED_PREFIX.length)
       let target = rawTarget
-      let mod = await generator.virtual(target)
+      const isInternal = target.startsWith('__internal/')
+      let mod = await currentGenerator.virtual(target, { internal: isInternal })
       if (!mod && rawTarget.includes('?')) {
         target = stripVirtualQuery(rawTarget)
-        mod = await generator.virtual(target)
+        mod = await currentGenerator.virtual(target, { internal: target.startsWith('__internal/') })
       }
 
       if (!mod) {
@@ -200,7 +257,13 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
             { virtualId: `${VIRTUAL_PREFIX}${target}` },
           )
         }
-        return this.error(`file for locale "${target}" not found.`)
+        if (target === 'namespaces') {
+          throw new KanjouPluginError(
+            `Virtual module "${VIRTUAL_PREFIX}namespaces" was removed in favour of per-namespace "virtual:kanjou/namespace/<name>" routes.`,
+            { virtualId: `${VIRTUAL_PREFIX}namespaces` },
+          )
+        }
+        return this.error(`Virtual module "${VIRTUAL_PREFIX}${target}" not found.`)
       }
 
       const baseVirtualId = RESOLVED_PREFIX + target
@@ -220,6 +283,7 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
 
     async watchChange(id, change) {
       if (isDeclarationFile(id)) return
+      const { config: currentConfig, generator: currentGenerator } = ensureInitialized()
 
       const realId = toRealPath(id)
       if (realId === toRealPath(configFilePath)) {
@@ -227,13 +291,14 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
         reloadConfig(rootDir)
         await syncKnownFiles()
         invalidateViteModules(prevIds)
-        if (config.dts !== false) {
+        if (config?.dts !== false && generator) {
           await generator.emitDts()
+          await generator.emitVirtualDts()
         }
         return
       }
 
-      realLocalesDir = toRealPath(config.localesDir)
+      realLocalesDir = toRealPath(currentConfig.localesDir)
       if (!isInsideDir(realLocalesDir, realId)) return
       if (path.extname(realId) !== '' && !isLocaleSourceFile(realId)) return
 
@@ -252,9 +317,12 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
         await syncKnownFiles()
       }
 
-      if (config.dts === false) return
-      if (isStructural || extractLocaleFromRelative(rel) === config.baseLocale) {
-        await generator.emitDts()
+      if (currentConfig.dts === false) return
+      if (isStructural || extractLocaleFromRelative(rel) === currentConfig.baseLocale) {
+        await currentGenerator.emitDts()
+        if (isStructural) {
+          await currentGenerator.emitVirtualDts()
+        }
       }
     },
 
@@ -262,21 +330,25 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
       configResolved(resolvedConfig) {
         if (resolvedConfig.root && path.resolve(resolvedConfig.root) !== rootDir) {
           reloadConfig(resolvedConfig.root)
+        } else {
+          ensureInitialized()
         }
       },
 
       configureServer(server) {
         viteServer = server
+        const { config: currentConfig } = ensureInitialized()
         const realRoot = toRealPath(rootDir)
         if (
           !isInsideDir(realRoot, realLocalesDir) ||
-          realLocalesDir !== path.resolve(config.localesDir)
+          realLocalesDir !== path.resolve(currentConfig.localesDir)
         ) {
           server.watcher?.add(realLocalesDir)
         }
       },
 
       async hotUpdate({ file, modules }) {
+        ensureInitialized()
         const realFile = toRealPath(file)
         let affectedIds: string[] | undefined
 
