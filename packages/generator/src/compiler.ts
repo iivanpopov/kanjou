@@ -13,19 +13,6 @@ const TEMPLATE_ESCAPES: Readonly<Record<string, string>> = {
   [TEMPLATE_OPEN]: '\\' + TEMPLATE_OPEN,
 }
 
-const BUILTIN_FUNCTIONS = new Set([
-  'string',
-  'number',
-  'integer',
-  'offset',
-  'currency',
-  'percent',
-  'unit',
-  'date',
-  'time',
-  'datetime',
-])
-
 const NUMBER_LIKE_FUNCTIONS = new Set([
   'number',
   'integer',
@@ -139,6 +126,8 @@ export type RuntimeHelperName =
   | 'str'
   | 'val'
   | 'parts'
+  | 'localeDirection'
+  | 'isolateBidi'
 
 const RUNTIME_IMPORT_SPECS: Record<RuntimeHelperName, readonly [exported: string, alias: string]> =
   {
@@ -156,6 +145,8 @@ const RUNTIME_IMPORT_SPECS: Record<RuntimeHelperName, readonly [exported: string
     str: ['rtStr', '_rstr'],
     val: ['rtVal', '_rv'],
     parts: ['rtParts', '_rpts'],
+    localeDirection: ['getLocaleDirection', '_gld'],
+    isolateBidi: ['isolateBidi', '_ibi'],
   }
 
 export function createRuntimeImports(
@@ -215,7 +206,7 @@ function escapeTemplateChunk(str: string): string {
 function buildOwnRootAccess(name: string): string {
   const key = JSON.stringify(name)
   if (name in Object.prototype) {
-    if (SIMPLE_IDENT_RE.test(name)) {
+    if (name !== '__proto__' && SIMPLE_IDENT_RE.test(name)) {
       return `(v&&Object.hasOwn(v,${key})?v.${name}:undefined)`
     }
     return `(v&&Object.hasOwn(v,${key})?v[${key}]:undefined)`
@@ -227,13 +218,13 @@ function buildVarAccess(name: string, _hoist?: CompileContext['hoist']): string 
   return buildOwnRootAccess(name)
 }
 
-function isSimplePatternMessage(ast: Model.Message): boolean {
-  if (ast.type !== 'message' || ast.declarations.length > 0) return false
-  return ast.pattern.every(
-    (part) =>
-      typeof part === 'string' ||
-      (part.type === 'expression' && part.arg?.type === 'variable' && !part.functionRef),
-  )
+function patternHasExpression(pattern: Model.Pattern): boolean {
+  return pattern.some((part) => typeof part !== 'string' && part.type === 'expression')
+}
+
+function messageHasExpression(ast: Model.Message): boolean {
+  if (ast.type === 'message') return patternHasExpression(ast.pattern)
+  return ast.variants.some((variant) => patternHasExpression(variant.value))
 }
 
 function patternHasMarkup(pattern: Model.Pattern): boolean {
@@ -243,21 +234,6 @@ function patternHasMarkup(pattern: Model.Pattern): boolean {
 function messageHasMarkup(ast: Model.Message): boolean {
   if (ast.type === 'message') return patternHasMarkup(ast.pattern)
   return ast.variants.some((variant) => patternHasMarkup(variant.value))
-}
-
-function compileSimpleMessage(
-  ast: Model.PatternMessage,
-  hoist: CompileContext['hoist'],
-  useRuntime: CompileContext['useRuntime'],
-): string {
-  const valFn = useRuntime('val')
-  const chunks = ast.pattern.map((part) => {
-    if (typeof part === 'string') return escapeTemplateChunk(part)
-    const name = (part as Model.Expression & { arg: Model.VariableRef }).arg.name
-    const fallback = JSON.stringify(`{$${name}}`)
-    return `${TEMPLATE_OPEN}${valFn}(r,${buildVarAccess(name, hoist)},${fallback})}`
-  })
-  return `(v,r)=>\`${chunks.join('')}\``
 }
 
 function useBinding(binding: LocalBinding, ctx: CompileContext): LocalBinding {
@@ -801,16 +777,103 @@ function formatBindingToString(
     : `${valFn}(r,${binding.rawExpr})`
 }
 
+function isolateTextExpr(textExpr: string, valueDirExpr: string, ctx: CompileContext): string {
+  ctx.activeNeedsRuntime = true
+  const ibiFn = ctx.useRuntime('isolateBidi')
+  const gldFn = ctx.useRuntime('localeDirection')
+  const isoHelper = ctx.hoist(
+    `(r,s,d)=>r.bidiIsolation==="none"?s:${ibiFn}(s,d,r.dir??${gldFn}(r.locale))`,
+  )
+  return `${isoHelper}(r,${textExpr},${valueDirExpr})`
+}
+
+function compileRawVarToIsolatedString(
+  valExpr: string,
+  fallbackLiteral: string,
+  ctx: CompileContext,
+): string {
+  ctx.activeNeedsRuntime = true
+  const valFn = ctx.useRuntime('val')
+  const ibiFn = ctx.useRuntime('isolateBidi')
+  const gldFn = ctx.useRuntime('localeDirection')
+  const rawStrHelper = ctx.hoist(
+    `(r,x,f)=>{const s=${valFn}(r,x,f);if(r.bidiIsolation==="none")return s;const d=typeof x==="number"||typeof x==="bigint"?${gldFn}(r.locale):"auto";return ${ibiFn}(s,d,r.dir??${gldFn}(r.locale))}`,
+  )
+  return `${rawStrHelper}(r,${valExpr},${fallbackLiteral})`
+}
+
+function compileCustomToIsolatedString(rawCustomExpr: string, ctx: CompileContext): string {
+  ctx.activeNeedsRuntime = true
+  const strFn = ctx.useRuntime('str')
+  const ibiFn = ctx.useRuntime('isolateBidi')
+  const gldFn = ctx.useRuntime('localeDirection')
+  const customStrHelper = ctx.hoist(
+    `(r,m)=>{const s=${strFn}(m);if(r.bidiIsolation==="none")return s;const d=m&&typeof m==="object"&&"dir"in m&&m.dir?m.dir:"auto";return ${ibiFn}(s,d,r.dir??${gldFn}(r.locale))}`,
+  )
+  return `${customStrHelper}(r,${rawCustomExpr})`
+}
+
+function compileRawVarToPart(
+  valExpr: string,
+  fallbackLiteral: string,
+  ctx: CompileContext,
+): string {
+  ctx.activeNeedsRuntime = true
+  const valFn = ctx.useRuntime('val')
+  const gldFn = ctx.useRuntime('localeDirection')
+  const rawPartHelper = ctx.hoist(
+    `(r,x,f)=>{const n=typeof x==="number"||typeof x==="bigint";return {type:n?"number":"string",dir:n?${gldFn}(r.locale):"auto",locale:r.locale,value:${valFn}(r,x,f)}}`,
+  )
+  return `${rawPartHelper}(r,${valExpr},${fallbackLiteral})`
+}
+
+function formatBindingToIsolatedString(binding: LocalBinding, ctx: CompileContext): string {
+  if (binding.kind === 'number' || binding.kind === 'date') {
+    const formatted = formatBindingToString(binding, undefined, ctx)
+    const gldFn = ctx.useRuntime('localeDirection')
+    return isolateTextExpr(formatted, `${gldFn}(r.locale)`, ctx)
+  }
+  if (binding.kind === 'string') {
+    return isolateTextExpr(formatBindingToString(binding, undefined, ctx), '"auto"', ctx)
+  }
+  if (binding.kind === 'custom') {
+    return compileCustomToIsolatedString(binding.rawExpr, ctx)
+  }
+  const fbLiteral = binding.fallbackName ? JSON.stringify(binding.fallbackName) : '""'
+  return compileRawVarToIsolatedString(binding.rawExpr, fbLiteral, ctx)
+}
+
+function formatBindingToPart(binding: LocalBinding, ctx: CompileContext): string {
+  ctx.activeNeedsRuntime = true
+  const gldFn = ctx.useRuntime('localeDirection')
+  if (binding.kind === 'number') {
+    return `{type:"number",dir:${gldFn}(r.locale),locale:r.locale,value:${formatBindingToString(binding, undefined, ctx)}}`
+  }
+  if (binding.kind === 'date') {
+    return `{type:"datetime",dir:${gldFn}(r.locale),locale:r.locale,value:${formatBindingToString(binding, undefined, ctx)}}`
+  }
+  if (binding.kind === 'string') {
+    return `{type:"string",dir:"auto",locale:r.locale,value:${formatBindingToString(binding, undefined, ctx)}}`
+  }
+  if (binding.kind === 'custom') {
+    return `...${ctx.useRuntime('parts')}(${binding.rawExpr})`
+  }
+  const fbLiteral = binding.fallbackName ? JSON.stringify(binding.fallbackName) : '""'
+  return compileRawVarToPart(binding.rawExpr, fbLiteral, ctx)
+}
+
 function compileExpressionToString(expr: Model.Expression, ctx: CompileContext): string {
   if (!expr.functionRef) {
     if (expr.arg?.type === 'variable') {
       const binding = ctx.scope.get(expr.arg.name)
-      if (binding) return formatBindingToString(useBinding(binding, ctx), undefined, ctx)
-      ctx.activeNeedsRuntime = true
+      if (binding) return formatBindingToIsolatedString(useBinding(binding, ctx), ctx)
       const fallback = JSON.stringify(`{$${expr.arg.name}}`)
-      return `${ctx.useRuntime('val')}(r,${buildVarAccess(expr.arg.name, ctx.hoist)},${fallback})`
+      return compileRawVarToIsolatedString(buildVarAccess(expr.arg.name, ctx.hoist), fallback, ctx)
     }
-    return expr.arg?.type === 'literal' ? JSON.stringify(expr.arg.value) : '""'
+    if (expr.arg?.type === 'literal') {
+      return isolateTextExpr(JSON.stringify(expr.arg.value), '"auto"', ctx)
+    }
+    return '""'
   }
 
   const fallbackSource = fallbackSourceForExpr(expr.arg, expr.functionRef.name)
@@ -822,7 +885,7 @@ function compileExpressionToString(expr: Model.Expression, ctx: CompileContext):
     ctx,
     true,
   )
-  return formatBindingToString(binding, undefined, ctx)
+  return formatBindingToIsolatedString(binding, ctx)
 }
 
 function compilePatternToString(pattern: Model.Pattern, ctx: CompileContext): string {
@@ -878,33 +941,22 @@ function compilePatternToParts(pattern: Model.Pattern, ctx: CompileContext): str
         ctx,
         true,
       )
-      if (binding.kind === 'custom') {
-        ctx.activeNeedsRuntime = true
-        items.push(`...${ctx.useRuntime('parts')}(${binding.rawExpr})`)
-      } else {
-        items.push(`{type:"text",value:${formatBindingToString(binding, undefined, ctx)}}`)
-      }
+      items.push(formatBindingToPart(binding, ctx))
       continue
     }
     if (part.arg?.type === 'variable') {
       const binding = ctx.scope.get(part.arg.name)
       if (binding) {
-        useBinding(binding, ctx)
-        if (binding.kind === 'custom') {
-          ctx.activeNeedsRuntime = true
-          items.push(`...${ctx.useRuntime('parts')}(${binding.rawExpr})`)
-        } else {
-          items.push(`{type:"text",value:${formatBindingToString(binding, undefined, ctx)}}`)
-        }
+        items.push(formatBindingToPart(useBinding(binding, ctx), ctx))
       } else {
-        ctx.activeNeedsRuntime = true
         const fallback = JSON.stringify(`{$${part.arg.name}}`)
-        items.push(
-          `{type:"text",value:${ctx.useRuntime('val')}(r,${buildVarAccess(part.arg.name, ctx.hoist)},${fallback})}`,
-        )
+        items.push(compileRawVarToPart(buildVarAccess(part.arg.name, ctx.hoist), fallback, ctx))
       }
     } else if (part.arg?.type === 'literal') {
-      items.push(`{type:"text",value:${JSON.stringify(part.arg.value)}}`)
+      ctx.activeNeedsRuntime = true
+      items.push(
+        `{type:"string",dir:"auto",locale:r.locale,value:${JSON.stringify(part.arg.value)}}`,
+      )
     }
   }
   return `[${items.join(',')}]`
@@ -1123,30 +1175,21 @@ function compileVariants(
   return `{let ${remaining}=${keys};while(${remaining}.size){const ${selected}=${selectFn}(r,${operand},${remaining});if(${selected}===null)break;${dispatchVariants(selected, branches)}if(${remaining}===${keys})${remaining}=new Set(${keys});${remaining}.delete(${selected});}}${defaultBranch}`
 }
 
-function hasCustomParts(pattern: Model.Pattern, scope: ReadonlyMap<string, LocalBinding>): boolean {
-  return pattern.some((part) => {
-    if (typeof part === 'string' || part.type !== 'expression') return false
-    if (part.functionRef) return !BUILTIN_FUNCTIONS.has(part.functionRef.name)
-    return part.arg?.type === 'variable' && scope.get(part.arg.name)?.kind === 'custom'
-  })
-}
-
 export function compileMessage(
   ast: Model.Message,
   hoist: CompileContext['hoist'],
   useRuntime: CompileContext['useRuntime'] = (name) => RUNTIME_IMPORT_SPECS[name][1],
 ): string {
-  if (ast.type === 'message' && ast.declarations.length === 0) {
+  const markup = messageHasMarkup(ast)
+  const hasExpressions = messageHasExpression(ast)
+
+  if (ast.type === 'message' && ast.declarations.length === 0 && !hasExpressions) {
     if (ast.pattern.length === 0) return '""'
     if (ast.pattern.length === 1 && typeof ast.pattern[0] === 'string') {
       return JSON.stringify(ast.pattern[0])
     }
-    if (isSimplePatternMessage(ast)) {
-      return compileSimpleMessage(ast, hoist, useRuntime)
-    }
   }
 
-  const markup = messageHasMarkup(ast)
   const ctx: CompileContext = {
     scope: new Map(),
     tempCounter: 0,
@@ -1157,13 +1200,10 @@ export function compileMessage(
     activeNeedsRuntime: false,
   }
   const decls = compileDeclarations(ast.declarations, ctx)
-  const customParts =
-    ast.type === 'message'
-      ? hasCustomParts(ast.pattern, ctx.scope)
-      : ast.variants.some(({ value }) => hasCustomParts(value, ctx.scope))
+  const useDualRender = ast.type === 'select' || ast.declarations.length > 0 || hasExpressions
 
   const compilePattern = (pattern: Model.Pattern): string => {
-    if (customParts) {
+    if (useDualRender) {
       const text = compilePatternToString(pattern, ctx)
       const parts = compilePatternToParts(pattern, ctx)
       return `p?${parts}:${text}`
@@ -1209,7 +1249,7 @@ export function compileMessage(
     body = `{${topStmts}${variantsCode}}`
   }
 
-  if (customParts) return `{render:(v,r,p)=>${body}}`
+  if (useDualRender) return `{render:(v,r,p)=>${body}}`
   const params = ctx.needsRuntime ? '(v,r)' : '(v)'
   const render = `${params}=>${body}`
   return markup ? `{parts:${render}}` : render

@@ -1,7 +1,7 @@
 import type { Config } from './config'
-import type { CatalogLayout } from './loader'
+import type { CatalogLayout, ParsedFile } from './loader'
 
-import { KanjouLoadError } from './errors'
+import { KanjouAggregateBuildError, KanjouBuildError, KanjouLoadError } from './errors'
 import { compareStrings, load, readAllLocales } from './loader'
 
 export interface CompareFileDiff {
@@ -24,7 +24,7 @@ export interface CompareResult {
   readonly hasDifferences: boolean
 }
 
-function diffKeySets(
+export function diffKeySets(
   baseKeys: ReadonlySet<string>,
   targetKeys: ReadonlySet<string>,
 ): { missingIds: string[]; extraIds: string[] } {
@@ -43,6 +43,63 @@ function diffKeySets(
   return { missingIds, extraIds }
 }
 
+export function diffNamespaceSets(
+  baseNamespaces: ReadonlySet<string>,
+  targetNamespaces: ReadonlySet<string>,
+): { missingNamespaces: string[]; extraNamespaces: string[] } {
+  const missingNamespaces: string[] = []
+  const extraNamespaces: string[] = []
+
+  for (const ns of baseNamespaces) {
+    if (!targetNamespaces.has(ns)) missingNamespaces.push(ns)
+  }
+  for (const ns of targetNamespaces) {
+    if (!baseNamespaces.has(ns)) extraNamespaces.push(ns)
+  }
+
+  missingNamespaces.sort(compareStrings)
+  extraNamespaces.sort(compareStrings)
+  return { missingNamespaces, extraNamespaces }
+}
+
+function toBuildErrors(reason: unknown, fallbackPath: string): KanjouBuildError[] {
+  if (reason instanceof KanjouAggregateBuildError) return [...reason.errors]
+  if (reason instanceof KanjouBuildError) return [reason]
+  return [
+    new KanjouLoadError(reason instanceof Error ? reason.message : String(reason), fallbackPath, {
+      cause: reason,
+    }),
+  ]
+}
+
+async function loadFilesSettled(
+  files: readonly ParsedFile[],
+): Promise<Map<string, Record<string, string>>> {
+  const settled = await Promise.allSettled(
+    files.map(async (file) => [file.absolute, await load(file)] as const),
+  )
+
+  const errors: KanjouBuildError[] = []
+  const loaded = new Map<string, Record<string, string>>()
+
+  for (let i = 0; i < settled.length; i++) {
+    const outcome = settled[i]
+    const file = files[i]
+    if (!outcome || !file) continue
+    if (outcome.status === 'rejected') {
+      errors.push(...toBuildErrors(outcome.reason, file.absolute))
+    } else {
+      const [filePath, messages] = outcome.value
+      loaded.set(filePath, messages)
+    }
+  }
+
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1) throw new KanjouAggregateBuildError(errors)
+
+  return loaded
+}
+
 export async function compareLocales(config: Config): Promise<CompareResult> {
   const { layout, locales, localeFiles, localeNamespaces } = await readAllLocales(config.localesDir)
 
@@ -55,25 +112,25 @@ export async function compareLocales(config: Config): Promise<CompareResult> {
       )
     }
 
-    const baseMessages = await load(baseFile)
+    const otherFiles = localeFiles.filter((file) => file.name !== config.baseLocale)
+    const loadedByPath = await loadFilesSettled([baseFile, ...otherFiles])
+    const baseMessages = loadedByPath.get(baseFile.absolute) ?? {}
     const baseKeys = new Set(Object.keys(baseMessages))
 
-    const otherFiles = localeFiles.filter((file) => file.name !== config.baseLocale)
-    const localeDiffs = (
-      await Promise.all(
-        otherFiles.map(async (file): Promise<CompareLocaleDiff | null> => {
-          const messages = await load(file)
-          const { missingIds, extraIds } = diffKeySets(baseKeys, new Set(Object.keys(messages)))
-          if (missingIds.length === 0 && extraIds.length === 0) return null
-          return {
-            locale: file.name,
-            missingNamespaces: [],
-            extraNamespaces: [],
-            files: [{ missingIds, extraIds }],
-          }
-        }),
-      )
-    ).filter((diff): diff is CompareLocaleDiff => diff !== null)
+    const localeDiffs: CompareLocaleDiff[] = []
+    for (const file of otherFiles) {
+      const messages = loadedByPath.get(file.absolute) ?? {}
+      const { missingIds, extraIds } = diffKeySets(baseKeys, new Set(Object.keys(messages)))
+      if (missingIds.length === 0 && extraIds.length === 0) continue
+      localeDiffs.push({
+        locale: file.name,
+        missingNamespaces: [],
+        extraNamespaces: [],
+        files: [{ missingIds, extraIds }],
+      })
+    }
+
+    localeDiffs.sort((a, b) => compareStrings(a.locale, b.locale))
 
     return {
       baseLocale: config.baseLocale,
@@ -91,64 +148,60 @@ export async function compareLocales(config: Config): Promise<CompareResult> {
     )
   }
 
+  const baseNsSet = new Set(baseNsFiles.map((file) => file.name))
+  const otherLocales = locales.filter((locale) => locale !== config.baseLocale).sort(compareStrings)
+
+  const commonTargetFiles: ParsedFile[] = []
+  for (const locale of otherLocales) {
+    const targetFiles = localeNamespaces[locale] ?? []
+    for (const file of targetFiles) {
+      if (baseNsSet.has(file.name)) {
+        commonTargetFiles.push(file)
+      }
+    }
+  }
+
+  const loadedByPath = await loadFilesSettled([...baseNsFiles, ...commonTargetFiles])
+
   const baseNsKeys = new Map<string, Set<string>>()
-  await Promise.all(
-    baseNsFiles.map(async (file) => {
-      const messages = await load(file)
-      baseNsKeys.set(file.name, new Set(Object.keys(messages)))
-    }),
-  )
+  for (const file of baseNsFiles) {
+    const messages = loadedByPath.get(file.absolute) ?? {}
+    baseNsKeys.set(file.name, new Set(Object.keys(messages)))
+  }
 
-  const otherLocales = locales.filter((locale) => locale !== config.baseLocale)
-  const localeDiffs = (
-    await Promise.all(
-      otherLocales.map(async (locale): Promise<CompareLocaleDiff | null> => {
-        const targetFiles = localeNamespaces[locale] ?? []
-        const targetByName = new Map(targetFiles.map((file) => [file.name, file]))
-
-        const missingNamespaces: string[] = []
-        const extraNamespaces: string[] = []
-
-        for (const ns of baseNsKeys.keys()) {
-          if (!targetByName.has(ns)) missingNamespaces.push(ns)
-        }
-        for (const ns of targetByName.keys()) {
-          if (!baseNsKeys.has(ns)) extraNamespaces.push(ns)
-        }
-        missingNamespaces.sort(compareStrings)
-        extraNamespaces.sort(compareStrings)
-
-        const commonFiles = targetFiles.filter((file) => baseNsKeys.has(file.name))
-        const fileDiffs = (
-          await Promise.all(
-            commonFiles.map(async (file): Promise<CompareFileDiff | null> => {
-              const messages = await load(file)
-              const baseKeys = baseNsKeys.get(file.name)
-              if (!baseKeys) return null
-              const { missingIds, extraIds } = diffKeySets(baseKeys, new Set(Object.keys(messages)))
-              if (missingIds.length === 0 && extraIds.length === 0) return null
-              return { namespace: file.name, missingIds, extraIds }
-            }),
-          )
-        ).filter((diff): diff is CompareFileDiff => diff !== null)
-
-        if (
-          missingNamespaces.length === 0 &&
-          extraNamespaces.length === 0 &&
-          fileDiffs.length === 0
-        ) {
-          return null
-        }
-
-        return {
-          locale,
-          missingNamespaces,
-          extraNamespaces,
-          files: fileDiffs,
-        }
-      }),
+  const localeDiffs: CompareLocaleDiff[] = []
+  for (const locale of otherLocales) {
+    const targetFiles = localeNamespaces[locale] ?? []
+    const targetByName = new Map(targetFiles.map((file) => [file.name, file]))
+    const { missingNamespaces, extraNamespaces } = diffNamespaceSets(
+      baseNsSet,
+      new Set(targetByName.keys()),
     )
-  ).filter((diff): diff is CompareLocaleDiff => diff !== null)
+
+    const commonFiles = targetFiles
+      .filter((file) => baseNsKeys.has(file.name))
+      .sort((a, b) => compareStrings(a.name, b.name))
+    const fileDiffs: CompareFileDiff[] = []
+    for (const file of commonFiles) {
+      const baseKeys = baseNsKeys.get(file.name)
+      if (!baseKeys) continue
+      const messages = loadedByPath.get(file.absolute) ?? {}
+      const { missingIds, extraIds } = diffKeySets(baseKeys, new Set(Object.keys(messages)))
+      if (missingIds.length === 0 && extraIds.length === 0) continue
+      fileDiffs.push({ namespace: file.name, missingIds, extraIds })
+    }
+
+    if (missingNamespaces.length === 0 && extraNamespaces.length === 0 && fileDiffs.length === 0) {
+      continue
+    }
+
+    localeDiffs.push({
+      locale,
+      missingNamespaces,
+      extraNamespaces,
+      files: fileDiffs,
+    })
+  }
 
   return {
     baseLocale: config.baseLocale,

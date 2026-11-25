@@ -5,6 +5,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
+import { pathToFileURL } from 'node:url'
 
 import { KanjouError } from '../../core/dist/index.mjs'
 import * as generatorPkg from '../dist/index.mjs'
@@ -21,6 +22,7 @@ import {
   KanjouMessageError,
   load,
   NAMESPACE_RE,
+  parse,
   readAllLocales,
   RESERVED_LOCALE_NAMES,
   validateNamespaceName,
@@ -144,7 +146,9 @@ await describe('M0b Config, Discovery, Compiler, and Generator contracts', async
 
   await it('Should validate canonical BCP47 locales, namespace names, single layout, symlinks, and thenable exports', async () => {
     assert.equal(canonicalizeLocale('en-US'), 'en-US')
-    assert.equal(canonicalizeLocale('e\u0301'.length ? 'en' : 'en'), 'en')
+    assert.throws(() => canonicalizeLocale('cafe\u0301'), KanjouLoadError)
+    assert.throws(() => validateNamespaceName('cafe\u0301'), KanjouLoadError)
+    assert.equal(parse('cafe\u0301.ts').name, 'caf\u00e9')
     assert.equal(validateNamespaceName('common-ui_1'), 'common-ui_1')
     assert.match('auth', NAMESPACE_RE)
 
@@ -239,6 +243,60 @@ await describe('M0b Config, Discovery, Compiler, and Generator contracts', async
       const compareRes = await compareLocales(config)
       assert.equal(compareRes.hasDifferences, false)
       assert.equal(compareRes.layout, 'flat')
+    })
+  })
+
+  await it('Should emit loadable .mjs modules even inside a type=commonjs host package on Node >=24', async () => {
+    await withTempDir(async (dir) => {
+      await fs.writeFile(
+        path.join(dir, 'package.json'),
+        JSON.stringify({ name: 'cjs-host', type: 'commonjs' }),
+        'utf-8',
+      )
+      await fs.mkdir(path.join(dir, 'node_modules', '@kanjou'), { recursive: true })
+      await fs.symlink(
+        path.join(REPO_ROOT, 'packages', 'react'),
+        path.join(dir, 'node_modules', '@kanjou', 'react'),
+        'dir',
+      )
+      await fs.symlink(
+        path.join(REPO_ROOT, 'packages', 'core'),
+        path.join(dir, 'node_modules', '@kanjou', 'core'),
+        'dir',
+      )
+
+      const localesDir = path.join(dir, 'locales')
+      await fs.mkdir(localesDir, { recursive: true })
+      await fs.writeFile(
+        path.join(localesDir, 'en.ts'),
+        'export default { greet: "Hello {$name}!" }',
+        'utf-8',
+      )
+
+      const config = getConfig(
+        {
+          target: 'react',
+          localesDir: './locales',
+          compile: { outDir: './generated' },
+          dts: false,
+        },
+        dir,
+      )
+      const [compiled] = await new Generator(config).compile()
+      assert.ok(compiled?.outputFile.endsWith('.mjs'))
+
+      const mod = (await import(pathToFileURL(compiled.outputFile).href)) as {
+        default: Record<string, unknown>
+      }
+      const { createTranslate } = (await import(
+        pathToFileURL(path.join(REPO_ROOT, 'packages/react/dist/index.mjs')).href
+      )) as typeof import('../../react/dist/index.mjs')
+      const t = createTranslate({
+        locale: 'en',
+        messages: mod.default as never,
+        options: { bidiIsolation: 'none' },
+      })
+      assert.equal(t('greet', { name: 'Ada' }), 'Hello Ada!')
     })
   })
 })

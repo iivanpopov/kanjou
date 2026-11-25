@@ -1,12 +1,13 @@
 import type { Options as PrettierOptions } from 'prettier'
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 
 import type { ConfigErrorSource } from './errors'
 
 import { KanjouConfigError } from './errors'
+import { canonicalizeLocale } from './loader'
 
 export type KanjouTarget = 'core' | 'react'
 
@@ -40,6 +41,10 @@ const nonEmptyPathString = z.string().refine((val) => val.trim().length > 0, {
   message: 'Path must be a non-empty string',
 })
 
+const nonEmptyBaseLocaleString = z.string().refine((val) => val.trim().length > 0, {
+  message: 'baseLocale must be a non-empty string',
+})
+
 const DtsOptionsSchema = z
   .object({
     outDir: nonEmptyPathString.optional().default('./generated'),
@@ -52,13 +57,40 @@ const CompileOptionsSchema = z
   })
   .strict()
 
+const PartialDtsOptionsSchema = z
+  .object({
+    outDir: nonEmptyPathString.optional(),
+  })
+  .strict()
+
+const PartialCompileOptionsSchema = z
+  .object({
+    outDir: nonEmptyPathString.optional(),
+  })
+  .strict()
+
+const PartialConfigSchema = z
+  .object({
+    target: z
+      .enum(['core', 'react'], {
+        invalid_type_error: 'target must be "core" or "react"',
+      })
+      .optional(),
+    baseLocale: nonEmptyBaseLocaleString.optional(),
+    localesDir: nonEmptyPathString.optional(),
+    compile: PartialCompileOptionsSchema.optional(),
+    dts: z.union([z.literal(false), PartialDtsOptionsSchema]).optional(),
+    prettier: z.union([z.boolean(), z.record(z.any())]).optional(),
+  })
+  .strict()
+
 const ConfigSchema: z.ZodType<Config, z.ZodTypeDef, Record<string, unknown>> = z
   .object({
     target: z.enum(['core', 'react'], {
       required_error: 'target is required ("core" or "react")',
       invalid_type_error: 'target must be "core" or "react"',
     }),
-    baseLocale: nonEmptyPathString.optional().default('en'),
+    baseLocale: nonEmptyBaseLocaleString.optional().default('en'),
     localesDir: nonEmptyPathString.optional().default('./src/assets/locales'),
     compile: CompileOptionsSchema.optional().default({}),
     dts: z
@@ -92,6 +124,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function mergeSection(fileValue: unknown, inlineValue: unknown): unknown {
   if (inlineValue === false) return false
+  if (inlineValue === true) return true
   if (inlineValue === undefined) return fileValue
   if (isPlainRecord(fileValue) && isPlainRecord(inlineValue)) {
     return { ...omitUndefined(fileValue), ...omitUndefined(inlineValue) }
@@ -118,35 +151,57 @@ function mergeConfigInputs(
   if ('dts' in cleanedFile || 'dts' in cleanedInline) {
     merged.dts = mergeSection(cleanedFile.dts, cleanedInline.dts)
   }
+  if ('prettier' in cleanedFile || 'prettier' in cleanedInline) {
+    merged.prettier = mergeSection(cleanedFile.prettier, cleanedInline.prettier)
+  }
   return merged
 }
 
-function inferErrorSource(
-  issues: readonly z.ZodIssue[],
-  inlineConfig: ConfigInput,
-  hasConfigFile: boolean,
-): ConfigErrorSource {
-  const cleanedInline = omitUndefined(inlineConfig)
-  for (const issue of issues) {
-    const rootKey = issue.path[0]
-    if (typeof rootKey === 'string' && rootKey in cleanedInline) {
-      if (rootKey === 'compile' && issue.path.length > 1 && isPlainRecord(cleanedInline.compile)) {
-        const subKey = issue.path[1]
-        if (typeof subKey === 'string' && subKey in omitUndefined(cleanedInline.compile)) {
-          return 'inline-options'
-        }
-        continue
-      }
-      if (rootKey === 'dts' && issue.path.length > 1 && isPlainRecord(cleanedInline.dts)) {
-        const subKey = issue.path[1]
-        if (typeof subKey === 'string' && subKey in omitUndefined(cleanedInline.dts)) {
-          return 'inline-options'
-        }
-        continue
-      }
-      return 'inline-options'
+function formatZodError(
+  err: z.ZodError,
+  source: ConfigErrorSource,
+  configFilePath: string,
+): KanjouConfigError {
+  const label = source === 'inline-options' ? 'inline options' : CONFIG_FILENAME
+  const details = err.issues
+    .map((issue) => `${issue.path.length ? issue.path.join('.') : '<root>'}: ${issue.message}`)
+    .join('; ')
+  return new KanjouConfigError(
+    `Invalid ${label}: ${details}`,
+    source === 'config-file' ? configFilePath : undefined,
+    {
+      cause: err,
+      source,
+    },
+  )
+}
+
+function toComparableDirPath(dirPath: string): string {
+  const resolved = path.resolve(dirPath)
+  const missingSegments: string[] = []
+  let current = resolved
+  while (true) {
+    try {
+      const real = realpathSync(current)
+      return missingSegments.length > 0 ? path.join(real, ...missingSegments.reverse()) : real
+    } catch {
+      const parent = path.dirname(current)
+      if (parent === current) return resolved
+      missingSegments.push(path.basename(current))
+      current = parent
     }
   }
+}
+
+function isInsideOrEqualDir(parentDir: string, candidateDir: string): boolean {
+  const rel = path.relative(parentDir, candidateDir)
+  if (rel === '') return true
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false
+  return true
+}
+
+function resolveErrorSource(inlineSet: boolean, hasConfigFile: boolean): ConfigErrorSource {
+  if (inlineSet) return 'inline-options'
   return hasConfigFile ? 'config-file' : 'inline-options'
 }
 
@@ -188,40 +243,122 @@ export function getConfig(inlineConfig: ConfigInput = {}, rootDir?: string): Con
         { source: 'config-file' },
       )
     }
-    base = parsedJson
+
+    try {
+      base = PartialConfigSchema.parse(parsedJson)
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        throw formatZodError(err, 'config-file', configFilePath)
+      }
+      throw new KanjouConfigError(
+        `Invalid ${CONFIG_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
+        configFilePath,
+        { cause: err, source: 'config-file' },
+      )
+    }
   }
 
+  let validatedInline: ConfigInput
+  if (!isPlainRecord(inlineConfig)) {
+    throw new KanjouConfigError(
+      'Invalid inline options: config must be a plain object',
+      undefined,
+      {
+        source: 'inline-options',
+      },
+    )
+  }
   try {
-    const merged = mergeConfigInputs(base, inlineConfig)
-    const parsed = ConfigSchema.parse(merged)
-    const normalizedBaseLocale = parsed.baseLocale.normalize('NFC')
-    if (!baseDir) {
-      return { ...parsed, baseLocale: normalizedBaseLocale }
-    }
-    return {
-      ...parsed,
-      baseLocale: normalizedBaseLocale,
-      localesDir: path.resolve(baseDir, parsed.localesDir),
-      compile: { outDir: path.resolve(baseDir, parsed.compile.outDir) },
-      dts: parsed.dts === false ? false : { outDir: path.resolve(baseDir, parsed.dts.outDir) },
-    }
+    validatedInline = PartialConfigSchema.parse(inlineConfig)
   } catch (err) {
-    if (err instanceof KanjouConfigError) throw err
     if (err instanceof z.ZodError) {
-      const source = inferErrorSource(err.issues, inlineConfig, exists)
-      const label = source === 'inline-options' ? 'inline options' : CONFIG_FILENAME
-      const details = err.issues
-        .map((issue) => `${issue.path.length ? issue.path.join('.') : '<root>'}: ${issue.message}`)
-        .join('; ')
-      throw new KanjouConfigError(`Invalid ${label}: ${details}`, configFilePath, {
-        cause: err,
-        source,
-      })
+      throw formatZodError(err, 'inline-options', configFilePath)
     }
     throw new KanjouConfigError(
-      `Invalid ${CONFIG_FILENAME}: ${err instanceof Error ? err.message : String(err)}`,
-      configFilePath,
-      { cause: err, source: exists ? 'config-file' : 'inline-options' },
+      `Invalid inline options: ${err instanceof Error ? err.message : String(err)}`,
+      undefined,
+      { cause: err, source: 'inline-options' },
     )
+  }
+
+  let parsed: Config
+  try {
+    const merged = mergeConfigInputs(base, validatedInline)
+    parsed = ConfigSchema.parse(merged)
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      const source: ConfigErrorSource = exists ? 'config-file' : 'inline-options'
+      throw formatZodError(err, source, configFilePath)
+    }
+    const source: ConfigErrorSource = exists ? 'config-file' : 'inline-options'
+    throw new KanjouConfigError(
+      `Invalid ${source === 'config-file' ? CONFIG_FILENAME : 'inline options'}: ${err instanceof Error ? err.message : String(err)}`,
+      source === 'config-file' ? configFilePath : undefined,
+      { cause: err, source },
+    )
+  }
+
+  const cleanedInline = omitUndefined(validatedInline)
+  let normalizedBaseLocale: string
+  try {
+    normalizedBaseLocale = canonicalizeLocale(parsed.baseLocale)
+  } catch (err) {
+    const source = resolveErrorSource('baseLocale' in cleanedInline, exists)
+    const label = source === 'inline-options' ? 'inline options' : CONFIG_FILENAME
+    const message = err instanceof Error ? err.message : String(err)
+    throw new KanjouConfigError(
+      `Invalid ${label}: baseLocale: ${message}`,
+      source === 'config-file' ? configFilePath : undefined,
+      {
+        cause: err,
+        source,
+      },
+    )
+  }
+
+  const checkBase = baseDir ?? process.cwd()
+  const resolvedLocalesDir = path.resolve(checkBase, parsed.localesDir)
+  const resolvedCompileOutDir = path.resolve(checkBase, parsed.compile.outDir)
+  const comparableLocalesDir = toComparableDirPath(resolvedLocalesDir)
+  const comparableCompileOutDir = toComparableDirPath(resolvedCompileOutDir)
+
+  const inlineSetLocalesDir = 'localesDir' in cleanedInline
+  const inlineSetCompileOut =
+    isPlainRecord(cleanedInline.compile) && 'outDir' in omitUndefined(cleanedInline.compile)
+  const inlineSetDtsOut =
+    isPlainRecord(cleanedInline.dts) && 'outDir' in omitUndefined(cleanedInline.dts)
+
+  if (isInsideOrEqualDir(comparableLocalesDir, comparableCompileOutDir)) {
+    const source = resolveErrorSource(inlineSetCompileOut || inlineSetLocalesDir, exists)
+    throw new KanjouConfigError(
+      `Invalid ${source === 'inline-options' ? 'inline options' : CONFIG_FILENAME}: compile.outDir ("${resolvedCompileOutDir}") cannot be equal to or inside localesDir ("${resolvedLocalesDir}")`,
+      source === 'config-file' ? configFilePath : undefined,
+      { source },
+    )
+  }
+
+  if (parsed.dts !== false) {
+    const resolvedDtsOutDir = path.resolve(checkBase, parsed.dts.outDir)
+    const comparableDtsOutDir = toComparableDirPath(resolvedDtsOutDir)
+    if (isInsideOrEqualDir(comparableLocalesDir, comparableDtsOutDir)) {
+      const source = resolveErrorSource(inlineSetDtsOut || inlineSetLocalesDir, exists)
+      throw new KanjouConfigError(
+        `Invalid ${source === 'inline-options' ? 'inline options' : CONFIG_FILENAME}: dts.outDir ("${resolvedDtsOutDir}") cannot be equal to or inside localesDir ("${resolvedLocalesDir}")`,
+        source === 'config-file' ? configFilePath : undefined,
+        { source },
+      )
+    }
+  }
+
+  if (!baseDir) {
+    return { ...parsed, baseLocale: normalizedBaseLocale }
+  }
+
+  return {
+    ...parsed,
+    baseLocale: normalizedBaseLocale,
+    localesDir: resolvedLocalesDir,
+    compile: { outDir: resolvedCompileOutDir },
+    dts: parsed.dts === false ? false : { outDir: path.resolve(baseDir, parsed.dts.outDir) },
   }
 }

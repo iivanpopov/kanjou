@@ -7,16 +7,23 @@ import path from 'node:path'
 import prettier from 'prettier'
 
 import type { Config, KanjouTarget } from './config'
+import type { LocaleEntries, ParsedFile } from './loader'
 
+import { diffKeySets, diffNamespaceSets } from './compare'
 import { compileMessage, createConstantPool, createRuntimeImports } from './compiler'
-import { KanjouMessageError } from './errors'
+import {
+  KanjouAggregateBuildError,
+  KanjouBuildError,
+  KanjouLoadError,
+  KanjouMessageError,
+} from './errors'
 import {
   canonicalizeLocale,
   compareStrings,
-  load,
+  loadWithDependencies,
   NAMESPACE_RE,
   readAllLocales,
-  readLocaleWatchFiles,
+  resolveWatchTargets,
 } from './loader'
 
 export interface TypeProperty {
@@ -64,6 +71,22 @@ const BUILTIN_FUNCTIONS = new Set([
   'time',
   'datetime',
 ])
+const NUMBER_LIKE_FUNCTIONS = new Set([
+  'number',
+  'integer',
+  'offset',
+  'currency',
+  'percent',
+  'unit',
+])
+const DATE_LIKE_FUNCTIONS = new Set(['date', 'time', 'datetime'])
+
+type BuiltinInputDomain = 'any' | 'number' | 'datetime' | 'conflict'
+
+interface InputParamRequirement {
+  builtin: BuiltinInputDomain | null
+  hasCustom: boolean
+}
 
 function formatObjectKey(key: string): string {
   if (key === '__proto__') return '["__proto__"]'
@@ -71,24 +94,19 @@ function formatObjectKey(key: string): string {
   return JSON.stringify(key)
 }
 
-export function compileMessages(
-  messages: Readonly<Record<string, string>>,
-  filePath = '<inline>',
-  options?: CompileMessagesOptions,
-): string {
-  const runtimeModule = options?.target === 'react' ? '@kanjou/react' : '@kanjou/core'
-  const entries: string[] = []
-  const constants = createConstantPool()
-  const runtimeImports = createRuntimeImports(runtimeModule)
+function throwCollectedBuildErrors(errors: readonly KanjouBuildError[]): never {
+  if (errors.length === 1) throw errors[0]
+  throw new KanjouAggregateBuildError(errors)
+}
 
-  for (const [key, value] of Object.entries(messages)) {
-    const ast = parseAndValidateMessage(value, filePath, key)
-    entries.push(
-      `${formatObjectKey(key)}:${compileMessage(ast, constants.hoist, runtimeImports.use)}`,
-    )
-  }
-
-  return `${runtimeImports.emit()}${constants.emit()}export default {${entries.join(',')}}`
+function flattenBuildErrors(err: unknown, fallbackPath: string): KanjouBuildError[] {
+  if (err instanceof KanjouAggregateBuildError) return [...err.errors]
+  if (err instanceof KanjouBuildError) return [err]
+  return [
+    new KanjouLoadError(err instanceof Error ? err.message : String(err), fallbackPath, {
+      cause: err,
+    }),
+  ]
 }
 
 function parseAndValidateMessage(
@@ -110,67 +128,558 @@ function parseAndValidateMessage(
   }
 }
 
+function parseCatalogMessages(
+  messages: Readonly<Record<string, string>>,
+  filePath: string,
+): { parsedEntries: Array<[string, Model.Message]>; errors: KanjouMessageError[] } {
+  const parsedEntries: Array<[string, Model.Message]> = []
+  const errors: KanjouMessageError[] = []
+
+  for (const [key, value] of Object.entries(messages)) {
+    try {
+      const ast = parseAndValidateMessage(value, filePath, key)
+      parsedEntries.push([key, ast])
+    } catch (err) {
+      if (err instanceof KanjouMessageError) {
+        errors.push(err)
+      } else {
+        throw err
+      }
+    }
+  }
+
+  return { parsedEntries, errors }
+}
+
+function compileParsedEntries(
+  parsedEntries: ReadonlyArray<readonly [string, Model.Message]>,
+  target?: KanjouTarget,
+): string {
+  const runtimeModule = target === 'react' ? '@kanjou/react' : '@kanjou/core'
+  const entries: string[] = []
+  const constants = createConstantPool()
+  const runtimeImports = createRuntimeImports(runtimeModule)
+
+  for (const [key, ast] of parsedEntries) {
+    entries.push(
+      `${formatObjectKey(key)}:${compileMessage(ast, constants.hoist, runtimeImports.use)}`,
+    )
+  }
+
+  return `${runtimeImports.emit()}${constants.emit()}export default {${entries.join(',')}}`
+}
+
+export function compileMessages(
+  messages: Readonly<Record<string, string>>,
+  filePath = '<inline>',
+  options?: CompileMessagesOptions,
+): string {
+  const { parsedEntries, errors } = parseCatalogMessages(messages, filePath)
+  if (errors.length > 0) {
+    throwCollectedBuildErrors(errors)
+  }
+  return compileParsedEntries(parsedEntries, options?.target)
+}
+
+function mergeBuiltinDomain(
+  current: BuiltinInputDomain | null,
+  next: BuiltinInputDomain,
+): BuiltinInputDomain {
+  if (current === null) return next
+  if (current === next) return current
+  if (current === 'any') return next
+  if (next === 'any') return current
+  return 'conflict'
+}
+
+function domainForFunctionRef(functionRef?: Model.FunctionRef): BuiltinInputDomain | 'custom' {
+  if (!functionRef || functionRef.name === 'string') return 'any'
+  if (NUMBER_LIKE_FUNCTIONS.has(functionRef.name)) return 'number'
+  if (DATE_LIKE_FUNCTIONS.has(functionRef.name)) return 'datetime'
+  return 'custom'
+}
+
+function extractStaticInputParams(ast: Model.Message): Map<string, InputParamRequirement> {
+  const inputs = new Map<string, InputParamRequirement>()
+  const locals = new Set<string>()
+  const localAliases = new Map<string, string>()
+
+  const recordRequirement = (name: string, domain: BuiltinInputDomain | 'custom'): void => {
+    const existing = inputs.get(name) ?? { builtin: null, hasCustom: false }
+    if (domain === 'custom') {
+      existing.hasCustom = true
+    } else {
+      existing.builtin = mergeBuiltinDomain(existing.builtin, domain)
+    }
+    inputs.set(name, existing)
+  }
+
+  const resolveInputTarget = (varName: string): string | undefined => {
+    if (!locals.has(varName)) return varName
+    return localAliases.get(varName)
+  }
+
+  const recordExpression = (expr: Model.Expression): void => {
+    const domain = domainForFunctionRef(expr.functionRef)
+    if (expr.arg?.type === 'variable') {
+      const target = resolveInputTarget(expr.arg.name)
+      if (target !== undefined) {
+        recordRequirement(target, domain)
+      }
+    }
+    if (expr.functionRef?.options) {
+      for (const [optKey, optVal] of Object.entries(expr.functionRef.options)) {
+        if (optKey.startsWith('u:')) continue
+        if (optVal.type === 'variable') {
+          const target = resolveInputTarget(optVal.name)
+          if (target !== undefined) {
+            recordRequirement(target, 'custom')
+          }
+        }
+      }
+    }
+  }
+
+  const recordPattern = (pattern: Model.Pattern): void => {
+    for (const part of pattern) {
+      if (typeof part === 'string') continue
+      if (part.type === 'expression') {
+        recordExpression(part)
+      } else if (part.type === 'markup' && part.options) {
+        for (const [optKey, optVal] of Object.entries(part.options)) {
+          if (optKey.startsWith('u:')) continue
+          if (optVal.type === 'variable') {
+            const target = resolveInputTarget(optVal.name)
+            if (target !== undefined) {
+              recordRequirement(target, 'custom')
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const decl of ast.declarations) {
+    recordExpression(decl.value)
+    if (decl.type === 'local') {
+      if (
+        !decl.value.functionRef &&
+        decl.value.arg?.type === 'variable' &&
+        !locals.has(decl.value.arg.name)
+      ) {
+        localAliases.set(decl.name, decl.value.arg.name)
+      } else if (
+        !decl.value.functionRef &&
+        decl.value.arg?.type === 'variable' &&
+        localAliases.has(decl.value.arg.name)
+      ) {
+        localAliases.set(decl.name, localAliases.get(decl.value.arg.name)!)
+      }
+      locals.add(decl.name)
+    }
+  }
+
+  if (ast.type === 'message') {
+    recordPattern(ast.pattern)
+  } else {
+    for (const selector of ast.selectors) {
+      const target = resolveInputTarget(selector.name)
+      if (target !== undefined) {
+        recordRequirement(target, 'any')
+      }
+    }
+    for (const variant of ast.variants) {
+      recordPattern(variant.value)
+    }
+  }
+
+  return inputs
+}
+
+function isDomainCompatible(
+  baseReq: InputParamRequirement,
+  targetReq: InputParamRequirement,
+): boolean {
+  if (baseReq.hasCustom || baseReq.builtin === null) return true
+  if (targetReq.builtin === null) return true
+  if (targetReq.builtin === 'any') return true
+  return baseReq.builtin === targetReq.builtin
+}
+
+function validateCatalogAgainstBase(
+  baseParsed: ReadonlyMap<string, Model.Message>,
+  targetParsed: ReadonlyMap<string, Model.Message>,
+  targetFileRelative: string,
+  baseLocale: string,
+): KanjouMessageError[] {
+  const errors: KanjouMessageError[] = []
+  const { missingIds, extraIds } = diffKeySets(
+    new Set(baseParsed.keys()),
+    new Set(targetParsed.keys()),
+  )
+
+  for (const missingId of missingIds) {
+    errors.push(
+      new KanjouMessageError(
+        `Missing message "${missingId}" in "${targetFileRelative}" (present in base locale "${baseLocale}")`,
+        targetFileRelative,
+        missingId,
+      ),
+    )
+  }
+  for (const extraId of extraIds) {
+    errors.push(
+      new KanjouMessageError(
+        `Extra message "${extraId}" in "${targetFileRelative}" (not in base locale "${baseLocale}")`,
+        targetFileRelative,
+        extraId,
+      ),
+    )
+  }
+
+  for (const [key, targetAst] of targetParsed) {
+    const baseAst = baseParsed.get(key)
+    if (!baseAst) continue
+
+    const baseParams = extractStaticInputParams(baseAst)
+    const targetParams = extractStaticInputParams(targetAst)
+
+    for (const [varName, targetReq] of targetParams) {
+      const baseReq = baseParams.get(varName)
+      if (!baseReq) {
+        errors.push(
+          new KanjouMessageError(
+            `Message "${key}" in "${targetFileRelative}" requires input variable "$${varName}" which is not present in base locale "${baseLocale}"`,
+            targetFileRelative,
+            key,
+          ),
+        )
+        continue
+      }
+      if (!isDomainCompatible(baseReq, targetReq)) {
+        errors.push(
+          new KanjouMessageError(
+            `Message "${key}" in "${targetFileRelative}" narrows input variable "$${varName}" from "${baseReq.builtin}" to "${targetReq.builtin}" relative to base locale "${baseLocale}"`,
+            targetFileRelative,
+            key,
+          ),
+        )
+      }
+    }
+  }
+
+  return errors
+}
+
+async function computeWatchSignature(watchFiles: readonly string[]): Promise<string | null> {
+  try {
+    const parts = await Promise.all(
+      watchFiles.map(async (filePath) => {
+        const [lstat, stat] = await Promise.all([
+          fs.lstat(filePath, { bigint: true }),
+          fs.stat(filePath, { bigint: true }),
+        ])
+        return `${filePath}:${lstat.mtimeNs.toString()}:${stat.mtimeNs.toString()}:${stat.size.toString()}:${stat.ino.toString()}`
+      }),
+    )
+    return parts.join('\n')
+  } catch {
+    return null
+  }
+}
+
+async function pruneStaleMjsFiles(
+  outDir: string,
+  expectedOutputs: ReadonlySet<string>,
+): Promise<void> {
+  async function walk(dir: string, isRoot: boolean): Promise<boolean> {
+    let entries
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch {
+      return false
+    }
+
+    const dirPromises: Promise<boolean>[] = []
+    const unlinkPromises: Promise<void>[] = []
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      const fullPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        dirPromises.push(
+          walk(fullPath, false).then(async (becameEmpty) => {
+            if (becameEmpty) {
+              await fs.rmdir(fullPath).catch(() => undefined)
+            }
+            return becameEmpty
+          }),
+        )
+      } else if (entry.isFile() && entry.name.endsWith('.mjs')) {
+        if (!expectedOutputs.has(path.resolve(fullPath))) {
+          unlinkPromises.push(fs.unlink(fullPath))
+        }
+      }
+    }
+
+    await Promise.all([...dirPromises, ...unlinkPromises])
+
+    if (isRoot) return false
+    const remaining = await fs.readdir(dir).catch(() => ['non-empty'])
+    return remaining.length === 0
+  }
+
+  await walk(outDir, true)
+}
+
 interface BaseLocaleData {
   messages: Record<string, string>
+  parsedByKey: Map<string, Model.Message>
   keyToFile: Map<string, string>
   locales: string[]
   namespaces: string[]
   watchFiles: string[]
 }
 
+interface CachedCompileFile {
+  readonly signature: string
+  readonly target: KanjouTarget
+  readonly watchFiles: string[]
+  readonly parsedMap: Map<string, Model.Message>
+  readonly code: string
+}
+
+interface CachedFormattedDts {
+  readonly rawCode: string
+  readonly prettierKey: string
+  readonly formattedCode: string
+}
+
 export class Generator {
+  private compileFileCache = new Map<string, CachedCompileFile>()
+  private dtsFormatCache = new Map<string, CachedFormattedDts>()
+
   constructor(public config: Config) {}
 
+  private assertBaseLocalePresent(entries: LocaleEntries): void {
+    if (entries.layout === 'flat') {
+      const baseFile = entries.localeFiles.find((file) => file.name === this.config.baseLocale)
+      if (!baseFile) {
+        throw new KanjouLoadError(
+          `Base locale "${this.config.baseLocale}" not found in "${this.config.localesDir}"`,
+          this.config.localesDir,
+        )
+      }
+      return
+    }
+
+    const baseNsFiles = entries.localeNamespaces[this.config.baseLocale]
+    if (!baseNsFiles || baseNsFiles.length === 0) {
+      throw new KanjouLoadError(
+        `Base locale "${this.config.baseLocale}" not found in "${this.config.localesDir}"`,
+        this.config.localesDir,
+      )
+    }
+  }
+
+  private collectNamespaceParityErrors(entries: LocaleEntries): KanjouLoadError[] {
+    if (entries.layout !== 'namespace') return []
+    const baseNsFiles = entries.localeNamespaces[this.config.baseLocale] ?? []
+    const baseNsSet = new Set(baseNsFiles.map((file) => file.name))
+    const errors: KanjouLoadError[] = []
+
+    for (const locale of entries.locales) {
+      if (locale === this.config.baseLocale) continue
+      const targetFiles = entries.localeNamespaces[locale] ?? []
+      const targetByName = new Map(targetFiles.map((file) => [file.name, file]))
+      const { missingNamespaces, extraNamespaces } = diffNamespaceSets(
+        baseNsSet,
+        new Set(targetByName.keys()),
+      )
+
+      for (const ns of missingNamespaces) {
+        errors.push(
+          new KanjouLoadError(
+            `Locale "${locale}" is missing namespace "${ns}" from base locale "${this.config.baseLocale}"`,
+            path.join(this.config.localesDir, locale),
+          ),
+        )
+      }
+      for (const ns of extraNamespaces) {
+        const extraFile = targetByName.get(ns)
+        errors.push(
+          new KanjouLoadError(
+            `Locale "${locale}" has extra namespace "${ns}" not in base locale "${this.config.baseLocale}"`,
+            extraFile?.relative ?? path.join(this.config.localesDir, locale, ns),
+          ),
+        )
+      }
+    }
+
+    return errors
+  }
+
+  private async loadAndCompileFile(file: ParsedFile): Promise<{
+    parsedMap: Map<string, Model.Message>
+    code: string
+    errors: KanjouMessageError[]
+  }> {
+    const cached = this.compileFileCache.get(file.absolute)
+    if (cached && cached.target === this.config.target) {
+      const currentSig = await computeWatchSignature(cached.watchFiles)
+      if (currentSig !== null && currentSig === cached.signature) {
+        return { parsedMap: cached.parsedMap, code: cached.code, errors: [] }
+      }
+    }
+
+    const loaded = await loadWithDependencies(file)
+    const { parsedEntries, errors } = parseCatalogMessages(loaded.messages, file.relative)
+    if (errors.length > 0) {
+      this.compileFileCache.delete(file.absolute)
+      return { parsedMap: new Map(parsedEntries), code: '', errors }
+    }
+
+    const code = compileParsedEntries(parsedEntries, this.config.target)
+    const parsedMap = new Map(parsedEntries)
+    const signature = await computeWatchSignature(loaded.watchFiles)
+    if (signature !== null) {
+      this.compileFileCache.set(file.absolute, {
+        signature,
+        target: this.config.target,
+        watchFiles: loaded.watchFiles,
+        parsedMap,
+        code,
+      })
+    }
+
+    return { parsedMap, code, errors: [] }
+  }
+
   async compile(): Promise<CompileResult[]> {
-    const { localeFiles, localeNamespaces } = await readAllLocales(this.config.localesDir)
+    const entries = await readAllLocales(this.config.localesDir)
+    this.assertBaseLocalePresent(entries)
 
-    const namespaceEntries = Object.entries(localeNamespaces)
-      .sort(([a], [b]) => compareStrings(a, b))
-      .flatMap(([locale, files]) => files.map((file) => ({ locale, file })))
+    const errors: KanjouBuildError[] = [...this.collectNamespaceParityErrors(entries)]
 
-    const [localeResults, namespaceResults] = await Promise.all([
-      Promise.all(
-        localeFiles.map(async (file): Promise<CompileResult> => {
-          const messages = await load(file)
-          const outputFile = await this.emitCompiled(file.name, messages, file.relative)
-          return { locale: file.name, inputFile: file.relative, outputFile }
-        }),
-      ),
-      Promise.all(
-        namespaceEntries.map(async ({ locale, file }): Promise<CompileResult> => {
-          const messages = await load(file)
-          const outputFile = await this.emitCompiled(
-            path.join(locale, file.name),
-            messages,
-            file.relative,
-          )
-          return {
+    interface FileTask {
+      locale: string
+      namespace?: string | undefined
+      file: ParsedFile
+      relativeName: string
+      outputFile: string
+    }
+
+    const tasks: FileTask[] = []
+    if (entries.layout === 'flat') {
+      for (const file of entries.localeFiles) {
+        tasks.push({
+          locale: file.name,
+          file,
+          relativeName: file.name,
+          outputFile: path.join(this.config.compile.outDir, `${file.name}.mjs`),
+        })
+      }
+    } else {
+      for (const locale of entries.locales) {
+        const files = entries.localeNamespaces[locale] ?? []
+        for (const file of files) {
+          const relativeName = path.join(locale, file.name)
+          tasks.push({
             locale,
             namespace: file.name,
-            inputFile: file.relative,
-            outputFile,
-          }
-        }),
-      ),
-    ])
+            file,
+            relativeName,
+            outputFile: path.join(this.config.compile.outDir, `${relativeName}.mjs`),
+          })
+        }
+      }
+    }
 
-    return [...localeResults, ...namespaceResults]
+    const settled = await Promise.allSettled(
+      tasks.map(async (task) => {
+        const compiled = await this.loadAndCompileFile(task.file)
+        return { task, compiled }
+      }),
+    )
+
+    const parsedByTaskKey = new Map<string, Map<string, Model.Message>>()
+    const staged: Array<{ result: CompileResult; outputFile: string; code: string }> = []
+
+    for (let i = 0; i < settled.length; i++) {
+      const outcome = settled[i]
+      const task = tasks[i]
+      if (!outcome || !task) continue
+      if (outcome.status === 'rejected') {
+        errors.push(...flattenBuildErrors(outcome.reason, task.file.relative))
+        continue
+      }
+      const { compiled } = outcome.value
+      if (compiled.errors.length > 0) {
+        errors.push(...compiled.errors)
+        continue
+      }
+
+      const taskKey = task.namespace ? `${task.locale}\0${task.namespace}` : task.locale
+      parsedByTaskKey.set(taskKey, compiled.parsedMap)
+      staged.push({
+        outputFile: task.outputFile,
+        code: compiled.code,
+        result: {
+          locale: task.locale,
+          ...(task.namespace !== undefined ? { namespace: task.namespace } : {}),
+          inputFile: task.file.relative,
+          outputFile: task.outputFile,
+        },
+      })
+    }
+
+    for (const task of tasks) {
+      if (task.locale === this.config.baseLocale) continue
+      const baseKey = task.namespace
+        ? `${this.config.baseLocale}\0${task.namespace}`
+        : this.config.baseLocale
+      const targetKey = task.namespace ? `${task.locale}\0${task.namespace}` : task.locale
+      const baseParsed = parsedByTaskKey.get(baseKey)
+      const targetParsed = parsedByTaskKey.get(targetKey)
+      if (!baseParsed || !targetParsed) continue
+
+      errors.push(
+        ...validateCatalogAgainstBase(
+          baseParsed,
+          targetParsed,
+          task.file.relative,
+          this.config.baseLocale,
+        ),
+      )
+    }
+
+    if (errors.length > 0) {
+      throwCollectedBuildErrors(errors)
+    }
+
+    const expectedOutputs = new Set(staged.map((item) => path.resolve(item.outputFile)))
+    await Promise.all(
+      staged.map(async ({ outputFile, code }) => {
+        const existing = await fs.readFile(outputFile, 'utf-8').catch(() => undefined)
+        if (existing !== code) {
+          await this.writeFile(outputFile, code)
+        }
+      }),
+    )
+
+    await pruneStaleMjsFiles(this.config.compile.outDir, expectedOutputs)
+
+    return staged.map((item) => item.result)
   }
 
   async emitDts(): Promise<string[]> {
     if (this.config.dts === false) return []
 
     const base = await this.loadBaseLocaleData()
-    if (!base) return []
-
-    const dtsStructure = this.buildDtsStructure(
-      base.messages,
-      base.locales,
-      base.namespaces,
-      base.keyToFile,
-    )
-    const code = await this.dtsToString(dtsStructure)
+    const dtsStructure = this.buildDtsStructure(base.parsedByKey, base.locales, base.namespaces)
+    const rawCode = this.dtsRawToString(dtsStructure)
     const outPath = path.join(this.config.dts.outDir, 'locales.kanjou.d.ts')
+    const code = await this.formatDtsCodeCached(outPath, rawCode)
 
     const existing = await fs.readFile(outPath, 'utf-8').catch(() => undefined)
     if (existing !== code) {
@@ -182,13 +691,19 @@ export class Generator {
   async emitVirtualDts(): Promise<string[]> {
     if (this.config.dts === false) return []
 
-    const { layout, localeNamespaces } = await readAllLocales(this.config.localesDir)
+    const entries = await readAllLocales(this.config.localesDir)
+    this.assertBaseLocalePresent(entries)
+    const parityErrors = this.collectNamespaceParityErrors(entries)
+    if (parityErrors.length > 0) {
+      throwCollectedBuildErrors(parityErrors)
+    }
+
     const targetModule = this.config.target === 'core' ? '@kanjou/core' : '@kanjou/react'
     const serializedModule = JSON.stringify(targetModule)
     const outPath = path.join(this.config.dts.outDir, 'virtual.kanjou.d.ts')
 
     let rawCode: string
-    if (layout === 'flat') {
+    if (entries.layout === 'flat') {
       rawCode = `declare module 'virtual:kanjou/locales' {
   const locales: Record<
     import(${serializedModule}).Locale,
@@ -198,9 +713,8 @@ export class Generator {
 }
 `
     } else {
-      const namespaces = Array.from(
-        new Set(Object.values(localeNamespaces).flatMap((files) => files.map((file) => file.name))),
-      ).sort(compareStrings)
+      const baseNsFiles = entries.localeNamespaces[this.config.baseLocale] ?? []
+      const namespaces = baseNsFiles.map((file) => file.name).sort(compareStrings)
 
       if (namespaces.length === 0) {
         rawCode = '// No kanjou namespaces discovered\n'
@@ -220,7 +734,7 @@ export class Generator {
       }
     }
 
-    const code = await this.formatDtsCode(rawCode)
+    const code = await this.formatDtsCodeCached(outPath, rawCode)
     const existing = await fs.readFile(outPath, 'utf-8').catch(() => undefined)
     if (existing !== code) {
       await this.writeFile(outPath, code)
@@ -246,39 +760,55 @@ export class Generator {
   }
 
   private async virtualLocales(): Promise<VirtualModule | null> {
-    const { layout, localeFiles } = await readAllLocales(this.config.localesDir)
-    if (layout !== 'flat') return null
-    const locales = localeFiles.map((file) => file.name)
+    const entries = await readAllLocales(this.config.localesDir)
+    if (entries.layout !== 'flat') return null
+    this.assertBaseLocalePresent(entries)
+
+    const locales = entries.localeFiles.map((file) => file.name)
+    const watchTargets = await Promise.all(
+      entries.localeFiles.map((file) => resolveWatchTargets(file.absolute)),
+    )
     return {
       code: this.virtualLocalesToString(locales),
-      watchFiles: localeFiles.map((file) => file.absolute),
+      watchFiles: Array.from(new Set(watchTargets.flat())).sort(compareStrings),
     }
   }
 
   private async virtualNamespaceRoute(namespaceName: string): Promise<VirtualModule | null> {
     if (!NAMESPACE_RE.test(namespaceName)) return null
-    const { layout, locales, localeNamespaces } = await readAllLocales(this.config.localesDir)
-    if (layout !== 'namespace') return null
+    const entries = await readAllLocales(this.config.localesDir)
+    if (entries.layout !== 'namespace') return null
+    this.assertBaseLocalePresent(entries)
+    const parityErrors = this.collectNamespaceParityErrors(entries)
+    if (parityErrors.length > 0) {
+      throwCollectedBuildErrors(parityErrors)
+    }
 
     const matchingLocales: string[] = []
-    const watchFiles: string[] = []
-    for (const locale of locales) {
-      const file = (localeNamespaces[locale] ?? []).find((entry) => entry.name === namespaceName)
+    const matchedFiles: ParsedFile[] = []
+    for (const locale of entries.locales) {
+      const file = (entries.localeNamespaces[locale] ?? []).find(
+        (entry) => entry.name === namespaceName,
+      )
       if (file) {
         matchingLocales.push(locale)
-        watchFiles.push(file.absolute)
+        matchedFiles.push(file)
       }
     }
 
     if (matchingLocales.length === 0) return null
 
-    const entries = matchingLocales.map(
+    const watchSets = await Promise.all(
+      matchedFiles.map((file) => resolveWatchTargets(file.absolute)),
+    )
+
+    const entriesCode = matchingLocales.map(
       (locale) =>
         `  [${JSON.stringify(locale)}]: () => import(${JSON.stringify(`virtual:kanjou/__internal/namespace/${locale}/${namespaceName}`)})`,
     )
     return {
-      code: `export default {\n${entries.join(',\n')}\n}`,
-      watchFiles,
+      code: `export default {\n${entriesCode.join(',\n')}\n}`,
+      watchFiles: Array.from(new Set(watchSets.flat())).sort(compareStrings),
     }
   }
 
@@ -289,15 +819,47 @@ export class Generator {
     } catch {
       return null
     }
-    const { layout, localeFiles } = await readAllLocales(this.config.localesDir)
-    if (layout !== 'flat') return null
-    const localeFile = localeFiles.find((file) => file.name === locale)
+    const entries = await readAllLocales(this.config.localesDir)
+    if (entries.layout !== 'flat') return null
+    this.assertBaseLocalePresent(entries)
+
+    const localeFile = entries.localeFiles.find((file) => file.name === locale)
     if (!localeFile) return null
 
-    const messages = await load(localeFile)
+    const loaded = await loadWithDependencies(localeFile)
+    const { parsedEntries, errors: parseErrors } = parseCatalogMessages(
+      loaded.messages,
+      localeFile.relative,
+    )
+    const errors: KanjouBuildError[] = [...parseErrors]
+
+    if (locale !== this.config.baseLocale) {
+      const baseFile = entries.localeFiles.find((file) => file.name === this.config.baseLocale)
+      if (baseFile) {
+        const baseLoaded = await loadWithDependencies(baseFile)
+        const baseParsed = parseCatalogMessages(baseLoaded.messages, baseFile.relative)
+        if (baseParsed.errors.length > 0) {
+          errors.push(...baseParsed.errors)
+        } else if (parseErrors.length === 0) {
+          errors.push(
+            ...validateCatalogAgainstBase(
+              new Map(baseParsed.parsedEntries),
+              new Map(parsedEntries),
+              localeFile.relative,
+              this.config.baseLocale,
+            ),
+          )
+        }
+      }
+    }
+
+    if (errors.length > 0) {
+      throwCollectedBuildErrors(errors)
+    }
+
     return {
-      code: this.compileMessagesToCode(messages, localeFile.relative),
-      watchFiles: [localeFile.absolute],
+      code: compileParsedEntries(parsedEntries, this.config.target),
+      watchFiles: loaded.watchFiles,
     }
   }
 
@@ -315,60 +877,120 @@ export class Generator {
       return null
     }
 
-    const { layout, localeNamespaces } = await readAllLocales(this.config.localesDir)
-    if (layout !== 'namespace') return null
-    const nsFile = (localeNamespaces[locale] ?? []).find((file) => file.name === namespaceRaw)
+    const entries = await readAllLocales(this.config.localesDir)
+    if (entries.layout !== 'namespace') return null
+    this.assertBaseLocalePresent(entries)
+    const parityErrors = this.collectNamespaceParityErrors(entries)
+    if (parityErrors.length > 0) {
+      throwCollectedBuildErrors(parityErrors)
+    }
+
+    const nsFile = (entries.localeNamespaces[locale] ?? []).find(
+      (file) => file.name === namespaceRaw,
+    )
     if (!nsFile) return null
 
-    const messages = await load(nsFile)
+    const loaded = await loadWithDependencies(nsFile)
+    const { parsedEntries, errors: parseErrors } = parseCatalogMessages(
+      loaded.messages,
+      nsFile.relative,
+    )
+    const errors: KanjouBuildError[] = [...parseErrors]
+
+    if (locale !== this.config.baseLocale) {
+      const baseNsFile = (entries.localeNamespaces[this.config.baseLocale] ?? []).find(
+        (file) => file.name === namespaceRaw,
+      )
+      if (baseNsFile) {
+        const baseLoaded = await loadWithDependencies(baseNsFile)
+        const baseParsed = parseCatalogMessages(baseLoaded.messages, baseNsFile.relative)
+        if (baseParsed.errors.length > 0) {
+          errors.push(...baseParsed.errors)
+        } else if (parseErrors.length === 0) {
+          errors.push(
+            ...validateCatalogAgainstBase(
+              new Map(baseParsed.parsedEntries),
+              new Map(parsedEntries),
+              nsFile.relative,
+              this.config.baseLocale,
+            ),
+          )
+        }
+      }
+    }
+
+    if (errors.length > 0) {
+      throwCollectedBuildErrors(errors)
+    }
+
     return {
-      code: this.compileMessagesToCode(messages, nsFile.relative),
-      watchFiles: [nsFile.absolute],
+      code: compileParsedEntries(parsedEntries, this.config.target),
+      watchFiles: loaded.watchFiles,
     }
   }
 
-  private async loadBaseLocaleData(): Promise<BaseLocaleData | null> {
-    const [{ locales, localeFiles, localeNamespaces }, nestedWatchFiles] = await Promise.all([
-      readAllLocales(this.config.localesDir),
-      readLocaleWatchFiles(this.config.localesDir, this.config.baseLocale),
-    ])
+  private async loadBaseLocaleData(): Promise<BaseLocaleData> {
+    const entries = await readAllLocales(this.config.localesDir)
+    this.assertBaseLocalePresent(entries)
+    const parityErrors = this.collectNamespaceParityErrors(entries)
+    if (parityErrors.length > 0) {
+      throwCollectedBuildErrors(parityErrors)
+    }
 
-    const baseNamespaces = localeNamespaces[this.config.baseLocale] ?? []
+    const baseNamespaces = entries.localeNamespaces[this.config.baseLocale] ?? []
     const namespaces = baseNamespaces.map((file) => file.name)
-    const baseFile = localeFiles.find((file) => file.name === this.config.baseLocale)
-
-    if (!baseFile && baseNamespaces.length === 0) return null
-
+    const baseFile = entries.localeFiles.find((file) => file.name === this.config.baseLocale)
     const filesToLoad = baseFile ? [baseFile, ...baseNamespaces] : baseNamespaces
-    const watchSet = new Set<string>(nestedWatchFiles)
-    const loadedEntries = await Promise.all(
-      filesToLoad.map(async (file) => {
-        watchSet.add(file.absolute)
-        return { file, messages: await load(file) }
-      }),
+
+    const settled = await Promise.allSettled(
+      filesToLoad.map(async (file) => ({
+        file,
+        loaded: await loadWithDependencies(file),
+      })),
     )
 
+    const errors: KanjouBuildError[] = []
+    const watchSet = new Set<string>()
     const messages: Record<string, string> = Object.create(null)
     const keyToFile = new Map<string, string>()
+    const parsedByKey = new Map<string, Model.Message>()
 
-    for (const { file, messages: fileMessages } of loadedEntries) {
-      for (const [key, value] of Object.entries(fileMessages)) {
-        messages[key] = value
-        keyToFile.set(key, file.relative)
+    for (let i = 0; i < settled.length; i++) {
+      const outcome = settled[i]
+      const file = filesToLoad[i]
+      if (!outcome || !file) continue
+      if (outcome.status === 'rejected') {
+        errors.push(...flattenBuildErrors(outcome.reason, file.relative))
+        continue
       }
+      const { loaded } = outcome.value
+      for (const watchPath of loaded.watchFiles) {
+        watchSet.add(watchPath)
+      }
+      const parsed = parseCatalogMessages(loaded.messages, file.relative)
+      if (parsed.errors.length > 0) {
+        errors.push(...parsed.errors)
+        continue
+      }
+      for (const [key, ast] of parsed.parsedEntries) {
+        messages[key] = loaded.messages[key]!
+        keyToFile.set(key, file.relative)
+        parsedByKey.set(key, ast)
+      }
+    }
+
+    if (errors.length > 0) {
+      throwCollectedBuildErrors(errors)
     }
 
     return {
       messages,
+      parsedByKey,
       keyToFile,
-      locales,
+      locales: entries.locales,
       namespaces,
-      watchFiles: Array.from(watchSet),
+      watchFiles: Array.from(watchSet).sort(compareStrings),
     }
-  }
-
-  private compileMessagesToCode(messages: Record<string, string>, filePath: string): string {
-    return compileMessages(messages, filePath, { target: this.config.target })
   }
 
   private async writeFile(filePath: string, content: string): Promise<void> {
@@ -376,22 +998,10 @@ export class Generator {
     await fs.writeFile(filePath, content, 'utf-8')
   }
 
-  private async emitCompiled(
-    relativeName: string,
-    messages: Record<string, string>,
-    inputFilePath: string,
-  ): Promise<string> {
-    const code = this.compileMessagesToCode(messages, inputFilePath)
-    const outPath = path.join(this.config.compile.outDir, `${relativeName}.mjs`)
-    await this.writeFile(outPath, code)
-    return outPath
-  }
-
   private buildDtsStructure(
-    messages: Record<string, string>,
+    parsedByKey: ReadonlyMap<string, Model.Message>,
     locales: string[],
     namespaces: string[],
-    keyToFile?: ReadonlyMap<string, string>,
   ): DtsStructure {
     const dtsMessages: Record<string, TypeProperty[]> = Object.create(null)
     const dtsParts: Record<string, string[]> = Object.create(null)
@@ -399,9 +1009,7 @@ export class Generator {
     const resolveType = (functionRef?: { name: string }): string =>
       functionRef ? `{ __fn: ${JSON.stringify(functionRef.name)} }` : 'DefaultMessageValue'
 
-    for (const [key, message] of Object.entries(messages)) {
-      const filePath = keyToFile?.get(key) ?? this.config.baseLocale
-      const ast = parseAndValidateMessage(message, filePath, key)
+    for (const [key, ast] of parsedByKey) {
       const values = new Map<string, TypeProperty>()
       const locals = new Set<string>()
       const customFns = new Set<string>()
@@ -465,7 +1073,21 @@ export class Generator {
     return await prettier.format(code, prettierOptions)
   }
 
-  private async dtsToString(dts: DtsStructure): Promise<string> {
+  private async formatDtsCodeCached(outPath: string, rawCode: string): Promise<string> {
+    if (this.config.prettier === false) return rawCode
+
+    const prettierKey = JSON.stringify(this.config.prettier)
+    const cached = this.dtsFormatCache.get(outPath)
+    if (cached?.rawCode === rawCode && cached.prettierKey === prettierKey) {
+      return cached.formattedCode
+    }
+
+    const formattedCode = await this.formatDtsCode(rawCode)
+    this.dtsFormatCache.set(outPath, { rawCode, prettierKey, formattedCode })
+    return formattedCode
+  }
+
+  private dtsRawToString(dts: DtsStructure): string {
     const targetModule = this.config.target === 'core' ? '@kanjou/core' : '@kanjou/react'
     const serializedModule = JSON.stringify(targetModule)
 
@@ -495,7 +1117,7 @@ export class Generator {
     })
     const partsBlock = partsEntries.length ? `parts: {\n${partsEntries.join('\n')}\n};` : ''
 
-    const code = `
+    return `
 import type { DefaultMessageValue } from ${serializedModule};
 
 declare module ${serializedModule} {
@@ -509,8 +1131,6 @@ ${messageProperties.join('\n')}
   }
 }
 `
-
-    return await this.formatDtsCode(code)
   }
 
   private virtualLocalesToString(locales: string[]): string {
