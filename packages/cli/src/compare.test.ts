@@ -1,6 +1,6 @@
 /// <reference types="node" />
 
-import { compareLocales, getConfig, KanjouLoadError } from '@kanjou/generator'
+import { compareLocales, getConfig, KanjouConfigError, KanjouLoadError } from '@kanjou/generator'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -132,6 +132,63 @@ await describe('M0b CLI error hierarchy and compareLocales contract', async () =
           return true
         },
       )
+    })
+  })
+
+  await it('Should return CompareResult with hasDifferences false when locales match baseLocale', async () => {
+    await withTempDir(async (dir) => {
+      const localesDir = path.join(dir, 'locales')
+      await fs.mkdir(localesDir, { recursive: true })
+      await fs.writeFile(
+        path.join(localesDir, 'en.ts'),
+        'export default { hello: "Hello" }',
+        'utf-8',
+      )
+      await fs.writeFile(
+        path.join(localesDir, 'fr.ts'),
+        'export default { hello: "Bonjour" }',
+        'utf-8',
+      )
+      await fs.writeFile(
+        path.join(dir, 'kanjou.config.json'),
+        JSON.stringify({ target: 'core', baseLocale: 'en', localesDir: './locales' }),
+        'utf-8',
+      )
+
+      const prevCwd = process.cwd()
+      process.chdir(dir)
+      try {
+        const result = await compare()
+        assert.equal(result.hasDifferences, false)
+        assert.deepEqual(result.locales, [])
+      } finally {
+        process.chdir(prevCwd)
+      }
+    })
+  })
+
+  await it('Should propagate KanjouConfigError when kanjou.config.json in cwd lacks target', async () => {
+    await withTempDir(async (dir) => {
+      await fs.writeFile(
+        path.join(dir, 'kanjou.config.json'),
+        JSON.stringify({ baseLocale: 'en', localesDir: './locales' }),
+        'utf-8',
+      )
+
+      const prevCwd = process.cwd()
+      process.chdir(dir)
+      try {
+        await assert.rejects(
+          () => compare(),
+          (err: unknown) => {
+            assert.ok(err instanceof KanjouConfigError)
+            assert.equal(err instanceof KanjouCliError, false)
+            return true
+          },
+        )
+      } finally {
+        process.chdir(prevCwd)
+      }
     })
   })
 })

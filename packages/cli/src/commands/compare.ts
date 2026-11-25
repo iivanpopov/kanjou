@@ -1,10 +1,12 @@
+import type { CompareResult } from '@kanjou/generator'
+
 import { compareLocales, getConfig } from '@kanjou/generator'
 import consola from 'consola'
 
-export async function compare(): Promise<void> {
-  const config = getConfig()
+export async function compare(): Promise<CompareResult> {
+  const config = getConfig({}, process.cwd())
   const result = await compareLocales(config)
-  if (!result.hasDifferences) return
+  if (!result.hasDifferences) return result
 
   for (const localeDiff of result.locales) {
     const lines: string[] = []
@@ -27,4 +29,6 @@ export async function compare(): Promise<void> {
       consola.log(`${localeDiff.locale}\n${lines.join('\n')}`)
     }
   }
+
+  return result
 }

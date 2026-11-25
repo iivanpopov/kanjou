@@ -29,9 +29,9 @@ import {
   isTemplateExpression,
   isVariableDeclaration,
 } from 'typescript/unstable/ast'
-import { API, SymbolFlags } from 'typescript/unstable/sync'
+import { API, DiagnosticCategory, SymbolFlags } from 'typescript/unstable/sync'
 
-import { KanjouCliError } from '../errors.ts'
+import { createMissingBaseLocaleError, KanjouCliError } from '../errors.ts'
 
 const KANJOU_MODULES = new Set(['@kanjou/react', '@kanjou/react/server', '@kanjou/core'])
 const TRANSLATOR_FACTORIES = new Set(['useTranslate', 'createTranslate'])
@@ -152,6 +152,18 @@ function unwrapExpression(node: Node): Node {
   return current
 }
 
+function unwrapTemplateFallback(node: Node): Node {
+  let current = node
+  while (
+    isParenthesizedExpression(current) ||
+    isNonNullExpression(current) ||
+    isSatisfiesExpression(current)
+  ) {
+    current = current.expression
+  }
+  return current
+}
+
 function typeToPattern(type: Type, checker: Checker, visited = new Set<number>()): string | null {
   if (visited.has(type.id) || type.isErrorType()) return null
   visited.add(type.id)
@@ -164,11 +176,15 @@ function typeToPattern(type: Type, checker: Checker, visited = new Set<number>()
 
     if (type.isUnionType()) {
       const parts: string[] = []
+      let hasUnbounded = false
       for (const member of type.getTypes()) {
         const part = typeToPattern(member, checker, visited)
-        if (part !== null) parts.push(part)
+        if (part === null) return null
+        if (part === '.*') hasUnbounded = true
+        parts.push(part)
       }
       if (parts.length === 0) return null
+      if (hasUnbounded) return '.*'
       if (parts.length === 1) return parts[0] ?? null
       return `(?:${parts.join('|')})`
     }
@@ -211,14 +227,21 @@ function templateToPattern(
   checker: Checker,
   visited = new Set<number>(),
 ): string | null {
-  if (!texts.some((text) => text.length > 0)) return null
-
+  const hasStaticText = texts.some((text) => text.length > 0)
   let pattern = escapeRegex(texts[0] ?? '')
+  let hasUnboundedSpan = false
+
   for (let i = 0; i < spanTypes.length; i++) {
     const spanType = spanTypes[i]
-    const spanPattern = spanType ? typeToPattern(spanType, checker, visited) : '.*'
-    pattern += spanPattern ?? '.*'
+    const spanPattern = spanType ? typeToPattern(spanType, checker, visited) : null
+    if (spanPattern === null) return null
+    if (spanPattern === '.*') hasUnboundedSpan = true
+    pattern += spanPattern
     pattern += escapeRegex(texts[i + 1] ?? '')
+  }
+
+  if (!hasStaticText && (spanTypes.length === 0 || hasUnboundedSpan)) {
+    return null
   }
   return pattern
 }
@@ -294,14 +317,19 @@ function collectExactKeysFromType(
       return true
     }
 
+    if (type.isIntrinsicType() && type.intrinsicName === 'never') {
+      return true
+    }
+
     if (type.isUnionType()) {
-      let resolvedAny = false
-      for (const member of type.getTypes()) {
-        if (collectExactKeysFromType(member, checker, outKeys, outPatterns, visited)) {
-          resolvedAny = true
+      const members = type.getTypes()
+      if (members.length === 0) return false
+      for (const member of members) {
+        if (!collectExactKeysFromType(member, checker, outKeys, outPatterns, visited)) {
+          return false
         }
       }
-      return resolvedAny
+      return true
     }
 
     if (type.isIntersectionType()) {
@@ -366,6 +394,13 @@ function extractFormatterKeyNodes(call: CallExpression, checker: Checker): Node[
   return arg ? [arg] : []
 }
 
+function coversAllKeys(exactKeys: ReadonlySet<string>, allKeys: ReadonlySet<string>): boolean {
+  for (const key of allKeys) {
+    if (!exactKeys.has(key)) return false
+  }
+  return true
+}
+
 export interface FindUnusedOptions {
   tsconfigPath?: string | undefined
   allKeys: Iterable<string>
@@ -389,7 +424,14 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
       } catch {
         return
       }
-      if (stats.isDirectory()) fileName = path.join(fileName, 'tsconfig.json')
+      if (stats.isDirectory()) {
+        fileName = path.join(fileName, 'tsconfig.json')
+        try {
+          statSync(fileName)
+        } catch {
+          return
+        }
+      }
       if (projects.has(fileName)) return
       projects.add(fileName)
       let config: { references?: { path: string }[] } | undefined
@@ -418,7 +460,20 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
       })
     }
 
-    for (const { program, checker } of loadedProjects) {
+    const projectDiagnostics: string[] = []
+    const projectFiles: { checker: Checker; files: SourceFile[] }[] = []
+    let totalSourceFiles = 0
+
+    for (const { configFileName, program, checker } of loadedProjects) {
+      const diagnostics = [
+        ...program.getConfigFileParsingDiagnostics(),
+        ...program.getProgramDiagnostics(),
+      ]
+      for (const diag of diagnostics) {
+        if (diag.category !== DiagnosticCategory.Error) continue
+        projectDiagnostics.push(`${diag.fileName ?? configFileName} (TS${diag.code}): ${diag.text}`)
+      }
+
       const files: SourceFile[] = []
       for (const fileName of program.getSourceFileNames()) {
         if (fileName.replace(/\\/g, '/').includes('/node_modules/')) continue
@@ -427,13 +482,43 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
           files.push(file)
         }
       }
+      totalSourceFiles += files.length
+      projectFiles.push({ checker, files })
+    }
 
+    if (projectDiagnostics.length > 0) {
+      throw new KanjouCliError(
+        `TypeScript project configuration error(s) in "${resolvedTsconfigPath}":\n${projectDiagnostics.join('\n')}`,
+        { tsconfigPath: resolvedTsconfigPath },
+      )
+    }
+
+    if (totalSourceFiles === 0) {
+      throw new KanjouCliError(
+        `No source files matched in TypeScript project "${resolvedTsconfigPath}"`,
+        { tsconfigPath: resolvedTsconfigPath },
+      )
+    }
+
+    const incompleteDiagnostics: string[] = []
+
+    function recordIncomplete(file: SourceFile, node: Node, typeText?: string) {
+      const start = node.getStart(file)
+      const { line, character } = file.getLineAndCharacterOfPosition(start)
+      const typeSuffix = typeText ? ` (type: ${typeText})` : ''
+      incompleteDiagnostics.push(
+        `${file.fileName}:${line + 1}:${character + 1} - dynamic translation key has unbounded or unresolvable type${typeSuffix}`,
+      )
+    }
+
+    for (const { checker, files } of projectFiles) {
       const fileAliases = new Map<SourceFile, FileKanjouAliases>()
       const factoryDeclNodes: Node[] = []
       const factoryNames = new Set<string>()
       const translatorDeclNodes: Node[] = []
       const translatorNames = new Set<string>()
       const fallbackVarCandidates: { declName: Identifier; callee: Node }[] = []
+      const fallbackDefineTranslateCandidates: { declName: Identifier; callee: Node }[] = []
 
       for (const file of files) {
         const aliases = collectFileKanjouAliases(file)
@@ -467,6 +552,21 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
             ) {
               translatorDeclNodes.push(node.name)
               translatorNames.add(node.name.text)
+            } else if (isCallExpression(callee)) {
+              const baseCallee = unwrapExpression(callee.expression)
+              if (
+                isNamedOrNamespaceCall(
+                  baseCallee,
+                  aliases.defineTranslates,
+                  aliases.namespaces,
+                  new Set([DEFINE_TRANSLATE]),
+                )
+              ) {
+                translatorDeclNodes.push(node.name)
+                translatorNames.add(node.name.text)
+              } else if (isIdentifier(baseCallee) || isPropertyAccessExpression(baseCallee)) {
+                fallbackDefineTranslateCandidates.push({ declName: node.name, callee: baseCallee })
+              }
             } else if (isIdentifier(callee) || isPropertyAccessExpression(callee)) {
               fallbackVarCandidates.push({ declName: node.name, callee })
             }
@@ -509,6 +609,25 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
         }
       }
 
+      if (fallbackDefineTranslateCandidates.length > 0) {
+        const defineSymbols = checker.getSymbolAtLocation(
+          fallbackDefineTranslateCandidates.map((candidate) => candidate.callee),
+        )
+        for (let i = 0; i < fallbackDefineTranslateCandidates.length; i++) {
+          const candidate = fallbackDefineTranslateCandidates[i]
+          const sym = defineSymbols[i]
+          if (!candidate || !sym) continue
+
+          const target = unwrapAliasedSymbol(sym, checker)
+          if (checker.isUnknownSymbol(target)) continue
+
+          if (isKanjouDeclaration(target) && target.name === DEFINE_TRANSLATE) {
+            translatorDeclNodes.push(candidate.declName)
+            translatorNames.add(candidate.declName.text)
+          }
+        }
+      }
+
       const translators = new Set<number>()
       if (translatorDeclNodes.length > 0) {
         for (const symbol of checker.getSymbolAtLocation(translatorDeclNodes)) {
@@ -538,20 +657,27 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
         }
       }
 
-      const directKeys: Node[] = []
-      const directFormatterCalls: CallExpression[] = []
+      interface KeyWithFile {
+        node: Node
+        file: SourceFile
+      }
+
+      const directKeys: KeyWithFile[] = []
+      const directFormatterCalls: { call: CallExpression; file: SourceFile }[] = []
       const candidateTranslatorExprs: Node[] = []
-      const candidateTranslatorKeys: Node[] = []
+      const candidateTranslatorKeys: KeyWithFile[] = []
       const candidateInlineCallees: Node[] = []
-      const candidateInlineKeys: Node[] = []
+      const candidateInlineKeys: KeyWithFile[] = []
+      const candidateDefineCallees: Node[] = []
+      const candidateDefineKeys: KeyWithFile[] = []
       const candidateFormatterCallees: Node[] = []
-      const candidateFormatterCalls: CallExpression[] = []
+      const candidateFormatterCalls: { call: CallExpression; file: SourceFile }[] = []
 
       for (const file of files) {
         const currentAliases = fileAliases.get(file)
         if (!currentAliases) continue
 
-        function collectCalls(node: Node, aliases: FileKanjouAliases) {
+        function collectCalls(node: Node, aliases: FileKanjouAliases, owningFile: SourceFile) {
           if (isCallExpression(node)) {
             let expression: Node = node.expression
             let hadTranslatorMethod = false
@@ -569,12 +695,13 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
             const firstArg = node.arguments[0]
 
             if (
-              isIdentifier(unwrappedExpr) &&
               firstArg &&
-              translatorNames.has(unwrappedExpr.text)
+              ((isIdentifier(unwrappedExpr) && translatorNames.has(unwrappedExpr.text)) ||
+                (isPropertyAccessExpression(unwrappedExpr) &&
+                  translatorNames.has(unwrappedExpr.name.text)))
             ) {
               candidateTranslatorExprs.push(unwrappedExpr)
-              candidateTranslatorKeys.push(firstArg)
+              candidateTranslatorKeys.push({ node: firstArg, file: owningFile })
             } else if (isCallExpression(unwrappedExpr) && firstArg) {
               const innerCallee = unwrapExpression(unwrappedExpr.expression)
               if (
@@ -585,10 +712,25 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
                   TRANSLATOR_FACTORIES,
                 )
               ) {
-                directKeys.push(firstArg)
+                directKeys.push({ node: firstArg, file: owningFile })
+              } else if (isCallExpression(innerCallee)) {
+                const baseCallee = unwrapExpression(innerCallee.expression)
+                if (
+                  isNamedOrNamespaceCall(
+                    baseCallee,
+                    aliases.defineTranslates,
+                    aliases.namespaces,
+                    new Set([DEFINE_TRANSLATE]),
+                  )
+                ) {
+                  directKeys.push({ node: firstArg, file: owningFile })
+                } else if (isIdentifier(baseCallee) || isPropertyAccessExpression(baseCallee)) {
+                  candidateDefineCallees.push(baseCallee)
+                  candidateDefineKeys.push({ node: firstArg, file: owningFile })
+                }
               } else if (isIdentifier(innerCallee) || isPropertyAccessExpression(innerCallee)) {
                 candidateInlineCallees.push(innerCallee)
-                candidateInlineKeys.push(firstArg)
+                candidateInlineKeys.push({ node: firstArg, file: owningFile })
               }
             } else if (
               !hadTranslatorMethod &&
@@ -602,36 +744,36 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
                   FORMATTER_FUNCTIONS,
                 )
               ) {
-                directFormatterCalls.push(node)
+                directFormatterCalls.push({ call: node, file: owningFile })
               } else if (isIdentifier(unwrappedExpr) || isPropertyAccessExpression(unwrappedExpr)) {
                 candidateFormatterCallees.push(unwrappedExpr)
-                candidateFormatterCalls.push(node)
+                candidateFormatterCalls.push({ call: node, file: owningFile })
               }
             }
           }
-          node.forEachChild((child) => collectCalls(child, aliases))
+          node.forEachChild((child) => collectCalls(child, aliases, owningFile))
         }
 
-        collectCalls(file, currentAliases)
+        collectCalls(file, currentAliases, file)
       }
 
-      const dynamicKeys: Node[] = []
+      const dynamicKeys: KeyWithFile[] = []
 
-      function recordUsedKey(key: Node) {
-        if (isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key)) {
-          unusedKeys.delete(key.text)
+      function recordUsedKey(entry: KeyWithFile) {
+        if (isStringLiteral(entry.node) || isNoSubstitutionTemplateLiteral(entry.node)) {
+          unusedKeys.delete(entry.node.text)
         } else {
-          dynamicKeys.push(key)
+          dynamicKeys.push(entry)
         }
       }
 
-      for (const key of directKeys) {
-        recordUsedKey(key)
+      for (const entry of directKeys) {
+        recordUsedKey(entry)
       }
 
-      for (const call of directFormatterCalls) {
+      for (const { call, file } of directFormatterCalls) {
         for (const key of extractFormatterKeyNodes(call, checker)) {
-          recordUsedKey(key)
+          recordUsedKey({ node: key, file })
         }
       }
 
@@ -667,19 +809,35 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
         }
       }
 
+      if (candidateDefineCallees.length > 0) {
+        const defineSymbols = checker.getSymbolAtLocation(candidateDefineCallees)
+        for (let i = 0; i < candidateDefineCallees.length; i++) {
+          const symbol = defineSymbols[i]
+          const key = candidateDefineKeys[i]
+          if (!symbol || !key) continue
+
+          const resolved = unwrapAliasedSymbol(symbol, checker)
+          if (checker.isUnknownSymbol(resolved)) continue
+
+          if (isKanjouDeclaration(resolved) && resolved.name === DEFINE_TRANSLATE) {
+            recordUsedKey(key)
+          }
+        }
+      }
+
       if (candidateFormatterCallees.length > 0) {
         const formatterSymbols = checker.getSymbolAtLocation(candidateFormatterCallees)
         for (let i = 0; i < candidateFormatterCallees.length; i++) {
           const symbol = formatterSymbols[i]
-          const call = candidateFormatterCalls[i]
-          if (!symbol || !call) continue
+          const entry = candidateFormatterCalls[i]
+          if (!symbol || !entry) continue
 
           const resolved = unwrapAliasedSymbol(symbol, checker)
           if (checker.isUnknownSymbol(resolved)) continue
 
           if (isKanjouDeclaration(resolved) && FORMATTER_FUNCTIONS.has(resolved.name)) {
-            for (const key of extractFormatterKeyNodes(call, checker)) {
-              recordUsedKey(key)
+            for (const key of extractFormatterKeyNodes(entry.call, checker)) {
+              recordUsedKey({ node: key, file: entry.file })
             }
           }
         }
@@ -687,15 +845,21 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
 
       if (dynamicKeys.length === 0) continue
 
-      const dynamicTypes = checker.getTypeAtLocation(dynamicKeys)
-      const templateFallbacks: TemplateExpression[] = []
+      const dynamicTypes = checker.getTypeAtLocation(dynamicKeys.map((entry) => entry.node))
+      const templateFallbacks: {
+        tpl: TemplateExpression
+        file: SourceFile
+        originalNode: Node
+        typeStr?: string | undefined
+      }[] = []
 
       for (let i = 0; i < dynamicKeys.length; i++) {
-        const keyNode = dynamicKeys[i]
-        if (!keyNode) continue
+        const entry = dynamicKeys[i]
+        if (!entry) continue
 
+        const { node: keyNode, file } = entry
         const keyType = dynamicTypes[i]
-        const unwrapped = unwrapExpression(keyNode)
+        const typeStr = keyType ? checker.typeToString(keyType) : undefined
 
         if (keyType) {
           const exactKeys = new Set<string>()
@@ -703,12 +867,13 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
           const resolved = collectExactKeysFromType(keyType, checker, exactKeys, patterns)
 
           const isFullCatalog =
-            ignoreFullCatalogUnion && exactKeys.size >= allKeys.size && patterns.size === 0
+            ignoreFullCatalogUnion &&
+            resolved &&
+            patterns.size === 0 &&
+            allKeys.size > 0 &&
+            coversAllKeys(exactKeys, allKeys)
 
           if (isFullCatalog) {
-            if (isTemplateExpression(unwrapped)) {
-              templateFallbacks.push(unwrapped)
-            }
             continue
           }
 
@@ -719,28 +884,48 @@ export function findUnusedKeys(options: FindUnusedOptions): string[] {
           }
         }
 
-        if (isTemplateExpression(unwrapped)) {
-          templateFallbacks.push(unwrapped)
+        const isAnyOrUnknown =
+          keyType?.isIntrinsicType() === true &&
+          (keyType.intrinsicName === 'any' || keyType.intrinsicName === 'unknown')
+        const isError = keyType?.isErrorType() === true
+        const fallbackNode = unwrapTemplateFallback(keyNode)
+
+        if (!isAnyOrUnknown && !isError && isTemplateExpression(fallbackNode)) {
+          templateFallbacks.push({ tpl: fallbackNode, file, originalNode: keyNode, typeStr })
+          continue
         }
+
+        recordIncomplete(file, keyNode, typeStr)
       }
 
       if (templateFallbacks.length > 0) {
         const spanExprs: Node[] = []
-        for (const tpl of templateFallbacks) {
-          for (const span of tpl.templateSpans) {
+        for (const item of templateFallbacks) {
+          for (const span of item.tpl.templateSpans) {
             spanExprs.push(span.expression)
           }
         }
         const spanTypes = spanExprs.length > 0 ? checker.getTypeAtLocation(spanExprs) : []
         let offset = 0
-        for (const tpl of templateFallbacks) {
-          const texts = [tpl.head.text, ...tpl.templateSpans.map((s) => s.literal.text)]
-          const types = spanTypes.slice(offset, offset + tpl.templateSpans.length)
-          offset += tpl.templateSpans.length
+        for (const item of templateFallbacks) {
+          const texts = [item.tpl.head.text, ...item.tpl.templateSpans.map((s) => s.literal.text)]
+          const types = spanTypes.slice(offset, offset + item.tpl.templateSpans.length)
+          offset += item.tpl.templateSpans.length
           const pattern = templateToPattern(texts, types, checker)
-          if (pattern) deleteMatchingKeys(pattern, unusedKeys)
+          if (pattern) {
+            deleteMatchingKeys(pattern, unusedKeys)
+          } else {
+            recordIncomplete(item.file, item.originalNode, item.typeStr)
+          }
         }
       }
+    }
+
+    if (incompleteDiagnostics.length > 0) {
+      throw new KanjouCliError(
+        `Incomplete unused key analysis (unbounded or unresolvable dynamic key):\n${incompleteDiagnostics.join('\n')}`,
+        { tsconfigPath: resolvedTsconfigPath },
+      )
     }
   } finally {
     api.close()
@@ -755,15 +940,13 @@ export interface UnusedOptions {
 }
 
 export async function unused(options: UnusedOptions = {}): Promise<void> {
-  const config = getConfig()
+  const config = getConfig({}, process.cwd())
   const { localeFiles, localeNamespaces } = await readAllLocales(config.localesDir)
   const baseFile = localeFiles.find((file) => file.name === config.baseLocale)
   const baseNamespaces = localeNamespaces[config.baseLocale] ?? []
 
   if (!baseFile && baseNamespaces.length === 0) {
-    throw new KanjouCliError(`Base locale "${config.baseLocale}" not found`, {
-      localesDir: config.localesDir,
-    })
+    throw await createMissingBaseLocaleError(config.baseLocale, config.localesDir)
   }
 
   const messages = await loadMergedLocale(baseFile, baseNamespaces)

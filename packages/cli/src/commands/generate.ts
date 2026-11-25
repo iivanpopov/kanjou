@@ -1,10 +1,10 @@
 import { Generator, getConfig } from '@kanjou/generator'
 import consola from 'consola'
 
-import { KanjouCliError } from '../errors'
+import { createMissingBaseLocaleError } from '../errors.ts'
 
 export async function generate(): Promise<void> {
-  const config = getConfig()
+  const config = getConfig({}, process.cwd())
 
   if (config.dts === false) return
 
@@ -12,9 +12,7 @@ export async function generate(): Promise<void> {
   const emittedFiles = await generator.emitDts()
 
   if (emittedFiles.length === 0) {
-    throw new KanjouCliError(`Base locale "${config.baseLocale}" not found`, {
-      localesDir: config.localesDir,
-    })
+    throw await createMissingBaseLocaleError(config.baseLocale, config.localesDir)
   }
 
   emittedFiles.forEach((file) => {
