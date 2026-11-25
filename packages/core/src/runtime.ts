@@ -1,4 +1,5 @@
 import type {
+  BidiDirection,
   CompiledIntlOptions,
   DynamicDateTimeOptionsInput,
   FormatDateTimeOptions,
@@ -34,6 +35,74 @@ const DATE_LENGTH_VALUES = new Set(['long', 'medium', 'short'])
 const TIME_PRECISION_VALUES = new Set(['hour', 'minute', 'second'])
 const TIME_ZONE_STYLE_VALUES = new Set(['long', 'short'])
 const EMPTY_OPTIONS = Object.freeze({})
+const RTL_SCRIPTS = new Set([
+  'Arab',
+  'Hebr',
+  'Syrc',
+  'Thaa',
+  'Nkoo',
+  'Adlm',
+  'Rohg',
+  'Samr',
+  'Mand',
+])
+const RTL_LANGS = new Set([
+  'ar',
+  'arc',
+  'dv',
+  'fa',
+  'ha',
+  'he',
+  'iw',
+  'ji',
+  'khw',
+  'ks',
+  'ku',
+  'ps',
+  'sd',
+  'ug',
+  'ur',
+  'yi',
+])
+
+export function getLocaleDirection(locale: string): 'ltr' | 'rtl' {
+  if (!locale) return 'ltr'
+  try {
+    const loc = new Intl.Locale(locale) as Intl.Locale & {
+      getTextInfo?: () => { direction?: string }
+      textInfo?: { direction?: string }
+    }
+    const info = typeof loc.getTextInfo === 'function' ? loc.getTextInfo() : loc.textInfo
+    if (info?.direction === 'rtl') return 'rtl'
+    if (info?.direction === 'ltr') return 'ltr'
+    if (loc.script && RTL_SCRIPTS.has(loc.script)) return 'rtl'
+    if (RTL_LANGS.has(loc.language)) return 'rtl'
+  } catch {
+    const base = locale.split(/[-_]/)[0]?.toLowerCase()
+    if (base && RTL_LANGS.has(base)) return 'rtl'
+  }
+  return 'ltr'
+}
+
+export function isolateBidi(
+  text: string,
+  valueDir: BidiDirection,
+  messageDir: BidiDirection,
+): string {
+  if (valueDir === 'auto') return `\u2068${text}\u2069`
+  if (valueDir === 'rtl') return `\u2067${text}\u2069`
+  if (valueDir === 'ltr' && messageDir !== 'ltr') return `\u2066${text}\u2069`
+  return text
+}
+
+function isSupportedMessage(value: unknown): value is Message {
+  if (typeof value === 'string' || typeof value === 'function') return true
+  if (value !== null && typeof value === 'object') {
+    const candidate = value as { render?: unknown; parts?: unknown }
+    return typeof candidate.render === 'function' || typeof candidate.parts === 'function'
+  }
+  return false
+}
 
 export function resolveMessage(
   messages: Readonly<Record<string, Message>>,
@@ -376,13 +445,14 @@ export function formatMessage<Id extends string = MessageId>(
   context: MessageContext,
 ): string {
   const message = resolveMessage(messages, id)
+  if (!isSupportedMessage(message)) return id
   if (typeof message === 'string') return message
-  if (typeof message !== 'function' && (message === null || typeof message !== 'object')) return id
 
   try {
     if (typeof message === 'function') return message(values, context)
     if ('render' in message && typeof message.render === 'function') {
-      return message.render(values, context, false)
+      const rendered = message.render(values, context, false)
+      return typeof rendered === 'string' ? rendered : partsToString(rendered)
     }
     if ('parts' in message && typeof message.parts === 'function') {
       return partsToString(message.parts(values, context))
@@ -412,20 +482,21 @@ export function formatMessageParts<Id extends string>(
   context: MessageContext,
 ): MessagePart[] {
   const message = resolveMessage(messages, id)
+  if (!isSupportedMessage(message)) return toTextParts(id)
   if (typeof message === 'string') return toTextParts(message)
-  if (typeof message !== 'function' && (message === null || typeof message !== 'object')) return []
 
   try {
     if (typeof message === 'function') {
       return toTextParts(message(values, context))
     }
     if ('render' in message && typeof message.render === 'function') {
-      return message.render(values, context, true)
+      const rendered = message.render(values, context, true)
+      return Array.isArray(rendered) ? rendered : toTextParts(rendered)
     }
     if ('parts' in message && typeof message.parts === 'function') {
       return message.parts(values, context)
     }
-    return []
+    return toTextParts(id)
   } catch (err) {
     throw new KanjouFormatError(
       `Failed to format message parts "${id}" for locale "${locale}"`,

@@ -1,4 +1,8 @@
 import type { TranslateCache } from './cache'
+import type { KanjouFormatError } from './errors'
+
+export type BidiDirection = 'ltr' | 'rtl' | 'auto'
+export type BidiIsolation = 'default' | 'none'
 
 export interface MessageTextPart {
   type: 'text'
@@ -40,6 +44,8 @@ export interface MessageFunctionContext {
 
 export interface MessageValue<T extends string = string, P extends string = T> {
   readonly type?: T | undefined
+  readonly locale?: string | undefined
+  readonly dir?: BidiDirection | undefined
   readonly value?: unknown
   selectKey?: ((keys: Set<string>) => string | null) | undefined
   toParts?: (() => MessagePart<P>[]) | undefined
@@ -71,6 +77,10 @@ export interface MessageContext {
   readonly locale: Locale
   readonly cache: TranslateCache
   readonly functions?: MessageFunctions | undefined
+  readonly onError?: ((error: KanjouFormatError) => void) | undefined
+  readonly messageId?: string | undefined
+  readonly bidiIsolation?: BidiIsolation | undefined
+  readonly dir?: BidiDirection | undefined
 }
 
 export type MessageFunctionResult<T extends string = string, P extends string = T> =
@@ -79,19 +89,36 @@ export type MessageFunctionResult<T extends string = string, P extends string = 
 
 export interface Register {}
 
-export type CompiledMessage = (values?: Record<string, any>, runtime?: MessageContext) => string
+export type CompiledMessage = (
+  values: Record<string, any> | undefined,
+  runtime: MessageContext,
+) => string
 export interface CompiledPartsMessage {
-  readonly parts: (values?: Record<string, any>, runtime?: MessageContext) => MessagePart[]
+  readonly parts: (
+    values: Record<string, any> | undefined,
+    runtime: MessageContext,
+  ) => MessagePart[]
 }
 export interface CompiledRichMessage {
-  readonly render: {
-    (values: Record<string, any> | undefined, runtime: MessageContext, asParts: false): string
-    (values: Record<string, any> | undefined, runtime: MessageContext, asParts: true): MessagePart[]
-  }
+  readonly render: (
+    values: Record<string, any> | undefined,
+    runtime: MessageContext,
+    asParts: boolean,
+  ) => string | MessagePart[]
 }
 export type Message = string | CompiledMessage | CompiledPartsMessage | CompiledRichMessage
 export type DefaultMessageValue = string | number
 export type DefaultMessages = Record<string, Record<string, DefaultMessageValue>>
+
+export type MessagePartsMap = Register extends { parts: infer RegisteredParts }
+  ? RegisteredParts
+  : {}
+
+export type InferFunctionParts<FunctionName> = FunctionName extends keyof Functions
+  ? Functions[FunctionName] extends MessageFunction<any, any, any, infer PartsType>
+    ? PartsType
+    : never
+  : never
 
 export type MapPartsType<Id extends MessageId> = {
   [Value in keyof Messages[Id]]: Messages[Id][Value] extends {
@@ -102,7 +129,10 @@ export type MapPartsType<Id extends MessageId> = {
       : never
     : never
 }
-export type InferPartsType<Id extends MessageId> = MapPartsType<Id>[keyof MapPartsType<Id>]
+export type InferPartsType<Id extends MessageId> =
+  // oxlint-disable-next-line typescript/no-redundant-type-constituents
+  | MapPartsType<Id>[keyof MapPartsType<Id>]
+  | (Id extends keyof MessagePartsMap ? InferFunctionParts<MessagePartsMap[Id]> : never)
 
 export type MessageFunction<
   Options = Record<string, unknown>,
@@ -124,10 +154,13 @@ export type MessageFunctions = {
 
 export interface MessageFormatOptions {
   functions?: MessageFunctions | undefined
+  onError?: ((error: KanjouFormatError) => void) | undefined
+  bidiIsolation?: BidiIsolation | undefined
+  dir?: BidiDirection | undefined
 }
 
 export interface DefaultFunctions {
-  string: MessageFunction<Record<string, unknown>, unknown, 'string', never>
+  string: MessageFunction<Record<string, unknown>, unknown, 'string', 'string'>
 
   number: MessageFunction<
     Partial<
@@ -136,7 +169,7 @@ export interface DefaultFunctions {
     >,
     NumberLike,
     'number',
-    never
+    'number'
   >
 
   integer: MessageFunction<
@@ -149,7 +182,7 @@ export interface DefaultFunctions {
     }>,
     NumberLike,
     'number',
-    never
+    'number'
   >
 
   offset: MessageFunction<
@@ -162,7 +195,7 @@ export interface DefaultFunctions {
     >,
     NumberLike,
     'number',
-    never
+    'number'
   >
 }
 
@@ -175,7 +208,7 @@ export interface DraftFunctions {
     },
     NumberLike,
     'number',
-    never
+    'number'
   >
 
   percent: MessageFunction<
@@ -192,19 +225,29 @@ export interface DraftFunctions {
     }>,
     NumberLike,
     'number',
-    never
+    'number'
   >
 
-  date: MessageFunction<Partial<Intl.DateTimeFormatOptions>, DateLike | string, 'datetime', never>
+  date: MessageFunction<
+    Partial<Intl.DateTimeFormatOptions>,
+    DateLike | string,
+    'datetime',
+    'datetime'
+  >
 
   datetime: MessageFunction<
     Partial<Intl.DateTimeFormatOptions>,
     DateLike | string,
     'datetime',
-    never
+    'datetime'
   >
 
-  time: MessageFunction<Partial<Intl.DateTimeFormatOptions>, DateLike | string, 'datetime', never>
+  time: MessageFunction<
+    Partial<Intl.DateTimeFormatOptions>,
+    DateLike | string,
+    'datetime',
+    'datetime'
+  >
 
   unit: MessageFunction<
     Partial<Intl.NumberFormatOptions> & {
@@ -213,24 +256,16 @@ export interface DraftFunctions {
     },
     NumberLike,
     'number',
-    never
+    'number'
   >
 }
 
 export type BuiltinFunctions = DefaultFunctions & DraftFunctions
 
 export type Locale = Register extends { locale: infer RegisteredLocale } ? RegisteredLocale : string
-export type FlatLocale = Register extends { flatLocales: infer RegisteredFlatLocale }
-  ? RegisteredFlatLocale
-  : Locale
 export type Namespace = Register extends { namespace: infer RegisteredNamespace }
   ? RegisteredNamespace
   : string
-export type LocaleNamespaces = Register extends {
-  localeNamespaces: infer RegisteredLocaleNamespaces extends Record<string, string>
-}
-  ? RegisteredLocaleNamespaces
-  : Record<Locale, Namespace>
 export type Messages = Register extends { messages: infer RegisteredMessages }
   ? RegisteredMessages
   : DefaultMessages

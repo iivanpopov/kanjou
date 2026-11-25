@@ -1,26 +1,38 @@
-import type { Locale, Message, MessageFunctions, TranslateCache } from '@kanjou/core'
+'use client'
+
+import type {
+  BidiDirection,
+  BidiIsolation,
+  KanjouFormatError,
+  Locale,
+  MessageFunctions,
+  MessageStore,
+  TranslateCache,
+} from '@kanjou/core'
 import type { Context, ReactNode } from 'react'
 
-import { createTranslate } from '@kanjou/core'
-import { createContext, use, useMemo } from 'react'
+import { createTranslateCache } from '@kanjou/core'
+import { createContext, use, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 
 import type { ReactTranslate } from './enrich'
 import type { Components } from './rich'
 
 import { enrich } from './enrich'
 import { KanjouReactError } from './errors'
+import { createLiveTranslate } from './live-translate'
 
 export * from './enrich'
 
-export const TranslateContext: Context<ReactTranslate | null> =
-  createContext<ReactTranslate | null>(null)
-
 interface TranslateProviderState {
   locale: Locale
-  messages: Readonly<Record<string, Message>>
+  store: MessageStore
   functions?: MessageFunctions | undefined
   components?: Components | undefined
-  cache?: TranslateCache | undefined
+  cache: TranslateCache
+  onError?: ((error: KanjouFormatError) => void) | undefined
+  bidiIsolation?: BidiIsolation | undefined
+  dir?: BidiDirection | undefined
+  translate: ReactTranslate
 }
 
 const TranslateProviderContext: Context<TranslateProviderState | null> =
@@ -28,10 +40,13 @@ const TranslateProviderContext: Context<TranslateProviderState | null> =
 
 export interface TranslateProviderProps {
   locale?: Locale | undefined
-  messages: Readonly<Record<string, Message>>
+  store?: MessageStore | undefined
   functions?: MessageFunctions | undefined
   components?: Components | undefined
   cache?: TranslateCache | undefined
+  onError?: ((error: KanjouFormatError) => void) | undefined
+  bidiIsolation?: BidiIsolation | undefined
+  dir?: BidiDirection | undefined
   children: ReactNode
 }
 
@@ -45,9 +60,12 @@ export function TranslateProvider({
   children,
   functions,
   locale,
-  messages,
+  store,
   components,
   cache,
+  onError,
+  bidiIsolation,
+  dir,
 }: TranslateProviderProps): ReactNode {
   const parent = use(TranslateProviderContext)
   const resolvedLocale = locale ?? parent?.locale
@@ -58,14 +76,20 @@ export function TranslateProvider({
     )
   }
 
-  const parentMessages = parent?.messages
+  const resolvedStore = store ?? parent?.store
+  if (!resolvedStore) {
+    throw new KanjouReactError(
+      'TranslateProvider requires a `store` prop when not nested inside another TranslateProvider.',
+    )
+  }
+
+  const defaultCacheRef = useRef<TranslateCache | null>(null)
+  const resolvedCache =
+    cache ?? parent?.cache ?? (defaultCacheRef.current ??= createTranslateCache())
+
   const parentFunctions = parent?.functions
   const parentComponents = parent?.components
 
-  const mergedMessages = useMemo(
-    () => (parentMessages ? { ...parentMessages, ...messages } : messages),
-    [parentMessages, messages],
-  )
   const mergedFunctions = useMemo(
     () => mergeRecord(parentFunctions, functions),
     [parentFunctions, functions],
@@ -75,44 +99,84 @@ export function TranslateProvider({
     [parentComponents, components],
   )
 
-  const resolvedCache = cache ?? parent?.cache
+  const resolvedOnError = onError ?? parent?.onError
+  const resolvedBidiIsolation = bidiIsolation ?? parent?.bidiIsolation
+  const resolvedDir = dir ?? parent?.dir
+
+  const subscribe = useCallback(
+    (listener: () => void) => resolvedStore.subscribe(resolvedLocale, listener),
+    [resolvedStore, resolvedLocale],
+  )
+  const getSnapshot = useCallback(
+    () => resolvedStore.getSnapshot(resolvedLocale),
+    [resolvedStore, resolvedLocale],
+  )
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+
+  const translate = useMemo(() => {
+    void snapshot
+    return enrich(
+      createLiveTranslate({
+        locale: resolvedLocale,
+        getMessages: () => resolvedStore.get(resolvedLocale),
+        cache: resolvedCache,
+        options: {
+          functions: mergedFunctions,
+          onError: resolvedOnError,
+          bidiIsolation: resolvedBidiIsolation,
+          dir: resolvedDir,
+        },
+      }),
+      mergedComponents,
+      {
+        bidiIsolation: resolvedBidiIsolation,
+        dir: resolvedDir,
+      },
+    )
+  }, [
+    snapshot,
+    resolvedLocale,
+    resolvedStore,
+    resolvedCache,
+    mergedFunctions,
+    resolvedOnError,
+    resolvedBidiIsolation,
+    resolvedDir,
+    mergedComponents,
+  ])
 
   const providerState = useMemo<TranslateProviderState>(
     () => ({
       locale: resolvedLocale,
-      messages: mergedMessages,
+      store: resolvedStore,
       functions: mergedFunctions,
       components: mergedComponents,
       cache: resolvedCache,
+      onError: resolvedOnError,
+      bidiIsolation: resolvedBidiIsolation,
+      dir: resolvedDir,
+      translate,
     }),
-    [resolvedLocale, mergedMessages, mergedFunctions, mergedComponents, resolvedCache],
+    [
+      resolvedLocale,
+      resolvedStore,
+      mergedFunctions,
+      mergedComponents,
+      resolvedCache,
+      resolvedOnError,
+      resolvedBidiIsolation,
+      resolvedDir,
+      translate,
+    ],
   )
 
-  const translate = useMemo(
-    () =>
-      enrich(
-        createTranslate({
-          locale: resolvedLocale,
-          messages: mergedMessages,
-          cache: resolvedCache,
-          options: mergedFunctions ? { functions: mergedFunctions } : undefined,
-        }),
-        mergedComponents,
-      ),
-    [resolvedLocale, mergedMessages, resolvedCache, mergedFunctions, mergedComponents],
-  )
-
-  return (
-    <TranslateProviderContext value={providerState}>
-      <TranslateContext value={translate}>{children}</TranslateContext>
-    </TranslateProviderContext>
-  )
+  return <TranslateProviderContext value={providerState}>{children}</TranslateProviderContext>
 }
 
 export function useTranslate(): ReactTranslate {
-  const translate = use(TranslateContext)
-  if (!translate) {
+  const state = use(TranslateProviderContext)
+  if (!state) {
     throw new KanjouReactError('useTranslate() must be used inside a <TranslateProvider>.')
   }
-  return translate
+  return state.translate
 }

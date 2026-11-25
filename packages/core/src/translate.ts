@@ -13,6 +13,7 @@ import type {
   ListLike,
   Locale,
   Message,
+  MessageContext,
   MessageFormatOptions,
   MessageId,
   MessagePart,
@@ -49,8 +50,7 @@ export interface Translate {
   relative: (value: number, unit: Unit, options?: FormatRelativeTimeOptions) => string
   duration: (duration: Duration, options?: FormatDurationOptions) => string
   display: (code: string, options: FormatDisplayNameOptions) => string | undefined
-  locale: Locale
-  messages: Readonly<Record<string, Message>>
+  readonly locale: Locale
 }
 
 export function createTranslate({
@@ -59,23 +59,36 @@ export function createTranslate({
   cache = getSharedTranslateCache(),
   options,
 }: CreateTranslateOptions): Translate {
-  const context = { locale, cache, functions: options?.functions }
+  const baseContext: MessageContext = {
+    locale,
+    cache,
+    functions: options?.functions,
+    onError: options?.onError,
+    bidiIsolation: options?.bidiIsolation,
+    dir: options?.dir,
+  }
+  const getContext = (id: string): MessageContext =>
+    options?.onError ? { ...baseContext, messageId: id } : baseContext
 
   const parts: TranslateParts = Object.assign(
     <Id extends MessageId>(id: Id, values?: MessageValues<Id>) =>
-      formatMessageParts(locale, messages, id, values, context),
+      formatMessageParts(locale, messages, id, values, getContext(id)),
     {
-      unsafe: (id?: string, values?: Record<string, any>) =>
-        formatMessageParts(locale, messages, id ?? '', values, context),
+      unsafe: (id?: string, values?: Record<string, any>) => {
+        const key = id ?? ''
+        return formatMessageParts(locale, messages, key, values, getContext(key))
+      },
     },
   )
 
-  const translate: Translate = Object.assign(
+  const translate = Object.assign(
     <Id extends MessageId>(id: Id, values?: MessageValues<Id>) =>
-      formatMessage(locale, messages, id, values, context),
+      formatMessage(locale, messages, id, values, getContext(id)),
     {
-      unsafe: (id?: string, values?: Record<string, any>) =>
-        formatMessage(locale, messages, id ?? '', values, context),
+      unsafe: (id?: string, values?: Record<string, any>) => {
+        const key = id ?? ''
+        return formatMessage(locale, messages, key, values, getContext(key))
+      },
       parts,
       number: (number: NumberLike, options?: FormatNumberOptions) =>
         getIntlFormatter(cache.number, locale, options, Intl.NumberFormat).format(number),
@@ -94,10 +107,15 @@ export function createTranslate({
         getIntlFormatter(cache.duration, locale, options, Intl.DurationFormat).format(duration),
       display: (code: string, options: FormatDisplayNameOptions) =>
         getIntlFormatter(cache.display, locale, options, Intl.DisplayNames).of(code),
-      locale,
-      messages,
     },
   )
 
-  return translate
+  Object.defineProperty(translate, 'locale', {
+    value: locale,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  })
+
+  return translate as Translate
 }

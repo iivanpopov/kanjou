@@ -3,22 +3,26 @@
 import type { Message, MessageFunctions, MessageValue } from '@kanjou/core'
 import type { ReactNode } from 'react'
 
-import { createTranslate, createTranslateCache, rtFn, rtParts } from '@kanjou/core'
+import { createTranslateCache } from '@kanjou/core'
 import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import { describe, it } from 'node:test'
-import { createElement, use } from 'react'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import type { ReactTranslate, TranslateProviderProps } from '../dist/index.mjs'
 
+import * as reactEntry from '../dist/index.mjs'
 import {
-  enrich,
+  createMessageStore,
   KanjouReactError,
-  TranslateContext,
+  rtFn,
+  rtParts,
   TranslateProvider,
   useTranslate,
 } from '../dist/index.mjs'
-import { defineTranslate } from '../dist/server.mjs'
+import { createMessageStore as createServerMessageStore, defineTranslate } from '../dist/server.mjs'
 
 function providerElement(
   props: Omit<TranslateProviderProps, 'children'>,
@@ -30,40 +34,25 @@ function providerElement(
 
 function fnMessage(name: string): Message {
   return {
-    parts: (_values, runtime) => (runtime ? rtParts(rtFn(runtime, name, undefined)) : []),
+    parts: (_values, runtime) => rtParts(rtFn(runtime, name, undefined)),
   }
 }
 
-await describe('TranslateContext and useTranslate', async () => {
-  await it('Should export TranslateContext and consume a custom context value in useTranslate()', () => {
-    function ContextReader() {
-      const fromContext = use(TranslateContext)
-      const fromHook = useTranslate()
-      assert.equal(fromContext, fromHook)
-      return createElement('span', null, fromContext ? fromContext('hello') : 'missing')
-    }
+await describe('TranslateProvider and useTranslate', async () => {
+  await it('Should keep dist/index.mjs and dist/server.mjs neutral while dist/react.mjs starts with use client', async () => {
+    const distDir = path.resolve(import.meta.dirname, '../dist')
+    const [indexCode, serverCode, reactCode] = await Promise.all([
+      fs.readFile(path.join(distDir, 'index.mjs'), 'utf-8'),
+      fs.readFile(path.join(distDir, 'server.mjs'), 'utf-8'),
+      fs.readFile(path.join(distDir, 'react.mjs'), 'utf-8'),
+    ])
 
-    const providerHtml = renderToStaticMarkup(
-      providerElement(
-        {
-          locale: 'en',
-          messages: { hello: 'Hello from provider' },
-        },
-        createElement(ContextReader),
-      ),
-    )
-    assert.equal(providerHtml, '<span>Hello from provider</span>')
-
-    const customTranslate: ReactTranslate = enrich(
-      createTranslate({
-        locale: 'en',
-        messages: { hello: 'Hello from custom context' },
-      }),
-    )
-    const customHtml = renderToStaticMarkup(
-      createElement(TranslateContext, { value: customTranslate }, createElement(ContextReader)),
-    )
-    assert.equal(customHtml, '<span>Hello from custom context</span>')
+    assert.equal(indexCode.includes('use client'), false)
+    assert.equal(serverCode.includes('use client'), false)
+    assert.equal(reactCode.startsWith('"use client";'), true)
+    assert.equal('TranslateContext' in reactEntry, false)
+    assert.equal(typeof createMessageStore, 'function')
+    assert.equal(typeof createServerMessageStore, 'function')
   })
 
   await it('Should throw KanjouReactError when useTranslate() is called outside TranslateProvider', () => {
@@ -75,33 +64,47 @@ await describe('TranslateContext and useTranslate', async () => {
     assert.throws(() => renderToStaticMarkup(createElement(Outside)), KanjouReactError)
   })
 
-  await it('Should throw KanjouReactError when root TranslateProvider omits locale', () => {
+  await it('Should throw KanjouReactError when root TranslateProvider omits locale or store', () => {
+    const store = createMessageStore()
+    store.set('en', { hello: 'Hello' })
+
+    assert.throws(
+      () => renderToStaticMarkup(providerElement({ store }, createElement('span', null, 'child'))),
+      KanjouReactError,
+    )
     assert.throws(
       () =>
         renderToStaticMarkup(
-          providerElement({ messages: { hello: 'Hello' } }, createElement('span', null, 'child')),
+          providerElement({ locale: 'en' }, createElement('span', null, 'child')),
         ),
       KanjouReactError,
     )
   })
 
-  await it('Should inherit locale and cache while shallow-merging messages, functions, and components', () => {
-    let numberCacheGets = 0
-    let numberCacheSets = 0
+  await it('Should inherit store and cache while allowing nested locale override without merging catalogs', () => {
     const baseCache = createTranslateCache()
-    const sharedCache = {
-      ...baseCache,
-      number: {
-        get(key: string) {
-          numberCacheGets++
-          return baseCache.number.get(key)
-        },
-        set(key: string, value: unknown) {
-          numberCacheSets++
-          baseCache.number.set(key, value)
-        },
+    const store = createMessageStore()
+    store.set('uk', {
+      onlyUk: 'Тільки UK',
+      shared: 'UK shared',
+      keptFn: fnMessage('keep'),
+      overriddenFn: fnMessage('shout'),
+      richMsg: {
+        parts: () => [
+          { type: 'markup', kind: 'open', name: 'b' },
+          { type: 'text', value: 'B' },
+          { type: 'markup', kind: 'close', name: 'b' },
+          { type: 'text', value: ' ' },
+          { type: 'markup', kind: 'open', name: 'em' },
+          { type: 'text', value: 'E' },
+          { type: 'markup', kind: 'close', name: 'em' },
+        ],
       },
-    }
+    })
+    store.set('en', {
+      shared: 'EN shared',
+      overriddenFn: fnMessage('shout'),
+    })
 
     let seenLocale = ''
     let seenLocaleInRich = ''
@@ -130,69 +133,58 @@ await describe('TranslateContext and useTranslate', async () => {
     }
 
     function Consumer() {
+      const t: ReactTranslate = useTranslate()
+      assert.equal(t.locale, 'en')
+      assert.equal(t('onlyUk'), 'onlyUk')
+      assert.equal(t('shared'), 'EN shared')
+      assert.equal(t('overriddenFn'), 'child:en')
+      assert.equal(typeof t.number(42), 'string')
+
+      return createElement('div', null, createElement('span', null, t.rich('overriddenFn')))
+    }
+
+    function ParentConsumer() {
       const t = useTranslate()
       assert.equal(t.locale, 'uk')
-      assert.equal(t('parentOnly'), 'From parent')
-      assert.equal(t('shared'), 'From child')
+      assert.equal(t('onlyUk'), 'Тільки UK')
       assert.equal(t('keptFn'), 'kept')
-      assert.equal(t('overriddenFn'), 'child:uk')
-      assert.equal(typeof t.number(42), 'string')
-      assert.equal(typeof t.number(43), 'string')
-
-      return createElement(
-        'div',
-        null,
-        t.rich('richMsg'),
-        createElement('span', null, t.rich('overriddenFn')),
-      )
+      return createElement('section', null, t.rich('richMsg'))
     }
 
     const html = renderToStaticMarkup(
       providerElement(
         {
           locale: 'uk',
-          cache: sharedCache,
-          messages: {
-            parentOnly: 'From parent',
-            shared: 'From parent',
-            keptFn: fnMessage('keep'),
-            overriddenFn: fnMessage('shout'),
-            richMsg: {
-              parts: () => [
-                { type: 'markup', kind: 'open', name: 'b' },
-                { type: 'text', value: 'B' },
-                { type: 'markup', kind: 'close', name: 'b' },
-                { type: 'text', value: ' ' },
-                { type: 'markup', kind: 'open', name: 'em' },
-                { type: 'text', value: 'E' },
-                { type: 'markup', kind: 'close', name: 'em' },
-              ],
-            },
-          },
+          store,
+          cache: baseCache,
           functions: parentFunctions,
           components: { b: 'b', em: 'em' },
         },
-        providerElement(
-          {
-            messages: {
-              shared: 'From child',
+        createElement(
+          'main',
+          null,
+          createElement(ParentConsumer),
+          providerElement(
+            {
+              locale: 'en',
+              functions: childFunctions,
+              components: { em: 'i' },
             },
-            functions: childFunctions,
-            components: { em: 'i' },
-          },
-          createElement(Consumer),
+            createElement(Consumer),
+          ),
         ),
       ),
     )
 
     assert.equal(seenLocale, '')
-    assert.equal(seenLocaleInRich, 'uk')
-    assert.equal(html, '<div><b>B</b> <i>E</i><span>child:uk</span></div>')
-    assert.ok(numberCacheGets >= 2)
-    assert.ok(numberCacheSets >= 1)
+    assert.equal(seenLocaleInRich, 'en')
+    assert.equal(
+      html,
+      '<main><section><b>B</b> <em>E</em></section><div><span>child:en</span></div></main>',
+    )
   })
 
-  await it('Should render markup, nested markup, custom function parts, and empty-parts MessageValue in t.rich()', () => {
+  await it('Should render markup, nested markup, NFC component names, custom options prop, and empty-parts MessageValue in t.rich()', () => {
     const functions: MessageFunctions = {
       badge: (_ctx, _opts, operand) => {
         const text =
@@ -216,6 +208,43 @@ await describe('TranslateContext and useTranslate', async () => {
         }) satisfies MessageValue,
     }
 
+    const seenCustomProps: Record<string, unknown>[] = []
+    function CustomCard(props: { options?: Record<string, unknown>; children?: ReactNode }) {
+      seenCustomProps.push(props)
+      const tone = typeof props.options?.tone === 'string' ? props.options.tone : ''
+      return createElement('article', { 'data-tone': tone }, props.children)
+    }
+
+    const store = createMessageStore()
+    store.set('en', {
+      nested: {
+        parts: () => [
+          { type: 'text', value: 'Hello ' },
+          { type: 'markup', kind: 'open', name: 'strong', options: { unexpectedAttr: 'no' } },
+          { type: 'markup', kind: 'open', name: 'em' },
+          { type: 'text', value: 'world' },
+          { type: 'markup', kind: 'close', name: 'em' },
+          { type: 'markup', kind: 'close', name: 'strong' },
+          { type: 'text', value: '!' },
+        ],
+      },
+      nfcTag: {
+        parts: () => [
+          { type: 'markup', kind: 'open', name: 'cafe\u0301', options: { tone: 'warm' } },
+          { type: 'text', value: 'NFC' },
+          { type: 'markup', kind: 'close', name: 'caf\u00e9' },
+        ],
+      },
+      withFn: {
+        parts: (v, r) => [
+          { type: 'text', value: 'Item: ' },
+          ...rtParts(rtFn(r, 'badge', v?.label)),
+        ],
+      },
+      emptyVal: fnMessage('emptyPartsWithValue'),
+      emptyNoVal: fnMessage('emptyPartsNoValue'),
+    })
+
     function RichConsumer() {
       const t = useTranslate()
       assert.equal(t('emptyVal'), 'fallback-value')
@@ -225,9 +254,11 @@ await describe('TranslateContext and useTranslate', async () => {
         'section',
         null,
         createElement('p', null, t.rich('nested')),
+        createElement('p', null, t.rich('nfcTag')),
         createElement('p', null, t.rich('withFn', { label: 'new' })),
         createElement('p', null, t.rich('emptyVal')),
         createElement('p', null, t.rich('emptyNoVal')),
+        createElement('p', null, t.rich('missing.key')),
       )
     }
 
@@ -235,29 +266,9 @@ await describe('TranslateContext and useTranslate', async () => {
       providerElement(
         {
           locale: 'en',
-          messages: {
-            nested: {
-              parts: () => [
-                { type: 'text', value: 'Hello ' },
-                { type: 'markup', kind: 'open', name: 'strong' },
-                { type: 'markup', kind: 'open', name: 'em' },
-                { type: 'text', value: 'world' },
-                { type: 'markup', kind: 'close', name: 'em' },
-                { type: 'markup', kind: 'close', name: 'strong' },
-                { type: 'text', value: '!' },
-              ],
-            },
-            withFn: {
-              parts: (v, r) => [
-                { type: 'text', value: 'Item: ' },
-                ...(r ? rtParts(rtFn(r, 'badge', v?.label)) : []),
-              ],
-            },
-            emptyVal: fnMessage('emptyPartsWithValue'),
-            emptyNoVal: fnMessage('emptyPartsNoValue'),
-          },
+          store,
           functions,
-          components: { strong: 'strong', em: 'em' },
+          components: { 'strong': 'strong', 'em': 'em', 'caf\u00e9': CustomCard },
         },
         createElement(RichConsumer),
       ),
@@ -265,47 +276,54 @@ await describe('TranslateContext and useTranslate', async () => {
 
     assert.equal(
       html,
-      '<section><p>Hello <strong><em>world</em></strong>!</p><p>Item: [new]</p><p>fallback-value</p><p></p></section>',
+      '<section><p>Hello <strong><em>world</em></strong>!</p><p><article data-tone="warm">NFC</article></p><p>Item: [new]</p><p>fallback-value</p><p></p><p>missing.key</p></section>',
     )
+    assert.deepEqual(seenCustomProps[0]?.options, { tone: 'warm' })
   })
 
-  await it('Should omit options from TranslateProviderProps at compile time', () => {
+  await it('Should omit options and messages from TranslateProviderProps at compile time', () => {
     type AssertNoOptions = 'options' extends keyof TranslateProviderProps ? false : true
+    type AssertNoMessages = 'messages' extends keyof TranslateProviderProps ? false : true
     const assertNoOptions: AssertNoOptions = true
+    const assertNoMessages: AssertNoMessages = true
     assert.equal(assertNoOptions, true)
+    assert.equal(assertNoMessages, true)
   })
 })
 
 await describe('defineTranslate', async () => {
-  await it('Should render strings and t.rich() and throw on unknown locale', () => {
-    const getTranslate = defineTranslate({
-      resources: {
-        en: {
-          greeting: {
-            parts: (v) => [
-              { type: 'text', value: 'Hi, ' },
-              { type: 'markup', kind: 'open', name: 'strong' },
-              {
-                type: 'text',
-                value:
-                  typeof v?.name === 'string' || typeof v?.name === 'number' ? String(v.name) : '',
-              },
-              { type: 'markup', kind: 'close', name: 'strong' },
-              { type: 'text', value: '!' },
-            ],
+  await it('Should read live store including locales populated after defineTranslate(locale)', () => {
+    const store = createMessageStore()
+    store.set('en', {
+      greeting: {
+        parts: (v) => [
+          { type: 'text', value: 'Hi, ' },
+          { type: 'markup', kind: 'open', name: 'strong' },
+          {
+            type: 'text',
+            value: typeof v?.name === 'string' || typeof v?.name === 'number' ? String(v.name) : '',
           },
-        },
+          { type: 'markup', kind: 'close', name: 'strong' },
+          { type: 'text', value: '!' },
+        ],
       },
+    })
+
+    const getTranslate = defineTranslate({
+      store,
       components: { strong: 'strong' },
     })
 
-    const t = getTranslate('en')
-    assert.equal(t('greeting', { name: 'Ada' }), 'Hi, Ada!')
+    const tEn = getTranslate('en')
+    assert.equal(tEn('greeting', { name: 'Ada' }), 'Hi, Ada!')
     assert.equal(
-      renderToStaticMarkup(createElement('p', null, t.rich('greeting', { name: 'Ada' }))),
+      renderToStaticMarkup(createElement('p', null, tEn.rich('greeting', { name: 'Ada' }))),
       '<p>Hi, <strong>Ada</strong>!</p>',
     )
 
-    assert.throws(() => getTranslate('fr'), KanjouReactError)
+    const tFr = getTranslate('fr')
+    assert.equal(tFr('hello'), 'hello')
+    store.set('fr', { hello: 'Bonjour!' })
+    assert.equal(tFr('hello'), 'Bonjour!')
   })
 })

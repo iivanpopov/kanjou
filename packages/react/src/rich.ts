@@ -1,26 +1,43 @@
-import type { MessagePart } from '@kanjou/core'
+import type { BidiDirection, BidiIsolation, MessagePart } from '@kanjou/core'
 import type { ElementType, ReactNode } from 'react'
 
+import { getLocaleDirection, isolateBidi } from '@kanjou/core'
 import { createElement, Fragment } from 'react'
 
-function toText(part: MessagePart): string {
+export interface FormatRichContextOptions {
+  readonly locale?: string | undefined
+  readonly dir?: BidiDirection | undefined
+  readonly bidiIsolation?: BidiIsolation | undefined
+}
+
+function toText(
+  part: MessagePart,
+  messageDir: BidiDirection,
+  bidiIsolation?: BidiIsolation,
+): string {
+  let text = ''
   if ('parts' in part && Array.isArray(part.parts) && part.parts.length > 0) {
-    let text = ''
     for (const sub of part.parts) {
       if (sub.value !== null && sub.value !== undefined) {
         // oxlint-disable-next-line typescript/no-base-to-string
         text += String(sub.value)
       }
     }
-    return text
-  }
-
-  if ('value' in part && part.value !== null && part.value !== undefined) {
+  } else if ('value' in part && part.value !== null && part.value !== undefined) {
     // oxlint-disable-next-line typescript/no-base-to-string
-    return String(part.value)
+    text = String(part.value)
   }
 
-  return ''
+  if (
+    part.type !== 'text' &&
+    part.type !== 'markup' &&
+    bidiIsolation !== 'none' &&
+    'dir' in part &&
+    part.dir !== undefined
+  ) {
+    return isolateBidi(text, part.dir, messageDir)
+  }
+  return text
 }
 
 function toNode(nodes: ReactNode[]): ReactNode {
@@ -35,7 +52,14 @@ function findComponent(
   name: string,
   components: readonly (Components | undefined)[],
 ): ElementType | undefined {
-  for (const c of components) if (c && Object.hasOwn(c, name) && c[name]) return c[name]
+  const normalized = name.normalize('NFC')
+  for (const c of components) {
+    if (!c) continue
+    if (Object.hasOwn(c, normalized) && c[normalized]) return c[normalized]
+    for (const key of Object.keys(c)) {
+      if (key.normalize('NFC') === normalized && c[key]) return c[key]
+    }
+  }
   return undefined
 }
 
@@ -44,6 +68,8 @@ function consume(
   index: number,
   openTag: string | undefined,
   components: readonly (Components | undefined)[],
+  messageDir: BidiDirection,
+  bidiIsolation?: BidiIsolation,
 ): [ReactNode[], number] {
   const nodes: ReactNode[] = []
 
@@ -55,7 +81,9 @@ function consume(
       const { kind, name } = part
 
       if (kind === 'close') {
-        if (openTag !== undefined && name === openTag) return [nodes, index + 1]
+        if (openTag !== undefined && name.normalize('NFC') === openTag.normalize('NFC')) {
+          return [nodes, index + 1]
+        }
         index++
         continue
       }
@@ -64,25 +92,35 @@ function consume(
 
       if (kind === 'standalone') {
         if (render) {
-          const options: Record<string, unknown> = { ...part.options, key: index }
-          const { children: _, ...props } = options
+          const props =
+            typeof render === 'string' ? { key: index } : { options: part.options, key: index }
           nodes.push(createElement(render, props))
         }
         index++
         continue
       }
 
-      const [children, next] = consume(parts, index + 1, name, components)
+      const [children, next] = consume(
+        parts,
+        index + 1,
+        name,
+        components,
+        messageDir,
+        bidiIsolation,
+      )
 
       const _children = toNode(children)
-      const props = render ? { ...part.options, key: index } : { key: index }
+      const props =
+        !render || typeof render === 'string'
+          ? { key: index }
+          : { options: part.options, key: index }
       nodes.push(createElement(render ?? Fragment, props, _children))
 
       index = next
       continue
     }
 
-    nodes.push(toText(part))
+    nodes.push(toText(part, messageDir, bidiIsolation))
     index++
   }
 
@@ -92,7 +130,9 @@ function consume(
 export function formatRich(
   parts: readonly MessagePart[],
   components: readonly (Components | undefined)[] = [],
+  options?: FormatRichContextOptions,
 ): ReactNode {
-  const [nodes] = consume(parts, 0, undefined, components)
+  const messageDir = options?.dir ?? (options?.locale ? getLocaleDirection(options.locale) : 'ltr')
+  const [nodes] = consume(parts, 0, undefined, components, messageDir, options?.bidiIsolation)
   return toNode(nodes)
 }

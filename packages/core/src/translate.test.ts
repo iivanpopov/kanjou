@@ -789,10 +789,10 @@ describe('runtime safety and fallbacks', () => {
   it('Should pass runtime context to hand-written renderers with default or rest parameters', () => {
     const messages: Record<string, Message> = {
       defaultParams: (values = {}, runtime) =>
-        `${String(values.prefix ?? '')}${rtNumber(runtime!, 2)}`,
+        `${String(values.prefix ?? '')}${rtNumber(runtime, 2)}`,
       restParams: (...args: any[]) => rtNumber(args[1] as MessageContext, 3),
       partsDefault: {
-        parts: (_values = {}, runtime) => [{ type: 'text', value: rtNumber(runtime!, 4) }],
+        parts: (_values = {}, runtime) => [{ type: 'text', value: rtNumber(runtime, 4) }],
       },
     }
     const t = createTranslate({ locale: 'en', messages })
@@ -803,7 +803,7 @@ describe('runtime safety and fallbacks', () => {
     expect(t.parts.unsafe('partsDefault')).toEqual([{ type: 'text', value: '4' }])
   })
 
-  it('Should fall back to id or [] for null and primitive message entries', () => {
+  it('Should fall back to id or text part for null and primitive message entries', () => {
     const messages = {
       nullMsg: null,
       numMsg: 123,
@@ -814,9 +814,9 @@ describe('runtime safety and fallbacks', () => {
     expect(t.unsafe('nullMsg')).toBe('nullMsg')
     expect(t.unsafe('numMsg')).toBe('numMsg')
     expect(t.unsafe('boolMsg')).toBe('boolMsg')
-    expect(t.parts.unsafe('nullMsg')).toEqual([])
-    expect(t.parts.unsafe('numMsg')).toEqual([])
-    expect(t.parts.unsafe('boolMsg')).toEqual([])
+    expect(t.parts.unsafe('nullMsg')).toEqual([{ type: 'text', value: 'nullMsg' }])
+    expect(t.parts.unsafe('numMsg')).toEqual([{ type: 'text', value: 'numMsg' }])
+    expect(t.parts.unsafe('boolMsg')).toEqual([{ type: 'text', value: 'boolMsg' }])
   })
 
   it('Should normalize Unicode strings in rtSelect for NFD vs NFC matching', () => {
@@ -905,7 +905,7 @@ describe('runtime safety and fallbacks', () => {
     })
   })
 
-  it('Should exclude MessageFormattedPart from MessagePart<never> and built-in PartsType', () => {
+  it('Should exclude MessageFormattedPart from MessagePart<never> and expose built-in PartsType', () => {
     type NumberFnParts =
       BuiltinFunctions['number'] extends MessageFunction<any, any, any, infer PartsType>
         ? PartsType
@@ -918,8 +918,8 @@ describe('runtime safety and fallbacks', () => {
         : never
       : never
 
-    expectTypeOf<NumberFnParts>().toBeNever()
-    expectTypeOf<MappedNumberParts>().toBeNever()
+    expectTypeOf<NumberFnParts>().toEqualTypeOf<'number'>()
+    expectTypeOf<MappedNumberParts>().toEqualTypeOf<'number'>()
     expectTypeOf<InferPartsType<'any'>>().toBeNever()
     expectTypeOf<MessagePart<never>>().toEqualTypeOf<MessageTextPart | MessageMarkupPart>()
     expectTypeOf<MessageValue<'x', 'y'>>().not.toBeNever()
