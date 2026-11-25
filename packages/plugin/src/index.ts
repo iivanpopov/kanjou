@@ -14,6 +14,7 @@ import { createUnplugin } from 'unplugin'
 
 import { KanjouPluginError } from './errors'
 
+export { KanjouBuildError } from '@kanjou/generator'
 export { KanjouPluginError } from './errors'
 export type { KanjouPluginErrorOptions } from './errors'
 

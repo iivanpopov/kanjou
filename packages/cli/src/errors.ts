@@ -1,11 +1,11 @@
-import { KanjouError } from '@kanjou/generator'
+import { KanjouBuildError } from '@kanjou/generator'
 
 export interface KanjouCliErrorContext {
   localesDir?: string | undefined
   tsconfigPath?: string | undefined
 }
 
-export class KanjouCliError extends KanjouError {
+export class KanjouCliError extends KanjouBuildError {
   readonly localesDir: string | undefined
   readonly tsconfigPath: string | undefined
 

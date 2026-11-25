@@ -1,11 +1,11 @@
-import { KanjouError } from '@kanjou/generator'
+import { KanjouBuildError } from '@kanjou/generator'
 
 export interface KanjouPluginErrorOptions extends ErrorOptions {
   virtualId?: string | undefined
   searchPaths?: readonly string[] | undefined
 }
 
-export class KanjouPluginError extends KanjouError {
+export class KanjouPluginError extends KanjouBuildError {
   readonly virtualId?: string | undefined
   readonly searchPaths?: readonly string[] | undefined
 

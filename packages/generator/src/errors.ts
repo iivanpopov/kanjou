@@ -1,4 +1,6 @@
+export { KanjouAggregateBuildError } from './errors/kanjou-aggregate-error'
+export { KanjouBuildError } from './errors/kanjou-build-error'
 export { KanjouConfigError } from './errors/kanjou-config-error'
-export { KanjouError } from './errors/kanjou-error'
+export type { ConfigErrorSource } from './errors/kanjou-config-error'
 export { KanjouLoadError } from './errors/kanjou-load-error'
 export { KanjouMessageError } from './errors/kanjou-message-error'

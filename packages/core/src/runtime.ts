@@ -391,7 +391,7 @@ export function formatMessage<Id extends string = MessageId>(
   } catch (err) {
     throw new KanjouFormatError(
       `Failed to format message "${id}" for locale "${locale}"`,
-      { locale, messageId: id },
+      { code: 'format-error', locale, messageId: id },
       { cause: err },
     )
   }
@@ -429,7 +429,7 @@ export function formatMessageParts<Id extends string>(
   } catch (err) {
     throw new KanjouFormatError(
       `Failed to format message parts "${id}" for locale "${locale}"`,
-      { locale, messageId: id },
+      { code: 'format-error', locale, messageId: id },
       { cause: err },
     )
   }

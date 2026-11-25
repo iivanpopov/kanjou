@@ -6,17 +6,21 @@ export class KanjouError extends Error {
   }
 }
 
+export interface KanjouFormatErrorDetails {
+  readonly code: string
+  readonly messageId: string
+  readonly locale: string
+}
+
 export class KanjouFormatError extends KanjouError {
+  readonly code: string
   readonly locale: string
   readonly messageId: string
 
-  constructor(
-    message: string,
-    details: { locale: string; messageId: string },
-    options?: ErrorOptions,
-  ) {
+  constructor(message: string, details: KanjouFormatErrorDetails, options?: ErrorOptions) {
     super(message, options)
     this.name = 'KanjouFormatError'
+    this.code = details.code
     this.locale = details.locale
     this.messageId = details.messageId
   }

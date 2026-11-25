@@ -1,11 +1,11 @@
-import { KanjouError } from './kanjou-error'
+import { KanjouBuildError } from './kanjou-build-error'
 
-export class KanjouLoadError extends KanjouError {
-  readonly filePath: string
+export class KanjouLoadError extends KanjouBuildError {
+  readonly path: string
 
-  constructor(message: string, filePath: string, options?: ErrorOptions) {
+  constructor(message: string, targetPath: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'KanjouLoadError'
-    this.filePath = filePath
+    this.path = targetPath
   }
 }

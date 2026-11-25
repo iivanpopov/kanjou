@@ -1,6 +1,6 @@
-import { KanjouError } from './kanjou-error'
+import { KanjouBuildError } from './kanjou-build-error'
 
-export class KanjouMessageError extends KanjouError {
+export class KanjouMessageError extends KanjouBuildError {
   readonly filePath: string
   readonly messageKey: string
 

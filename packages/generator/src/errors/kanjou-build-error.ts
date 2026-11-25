@@ -1,6 +1,6 @@
-export class KanjouError extends Error {
+export class KanjouBuildError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
-    this.name = 'KanjouError'
+    this.name = 'KanjouBuildError'
   }
 }
