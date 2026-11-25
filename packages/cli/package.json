@@ -22,6 +22,7 @@
   },
   "scripts": {
     "build": "tsdown",
+    "test": "node --test \"src/**/*.test.ts\"",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
@@ -35,6 +36,6 @@
     "tsdown": "catalog:tooling"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   }
 }

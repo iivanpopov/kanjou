@@ -302,13 +302,6 @@ export const kanjouPluginFactory: UnpluginFactory<ConfigInput | undefined, false
         return [...modules, ...extra]
       },
     },
-
-    webpack(compiler) {
-      const context = compiler.options?.context
-      if (typeof context === 'string' && path.resolve(context) !== rootDir) {
-        reloadConfig(context)
-      }
-    },
   }
 }
 

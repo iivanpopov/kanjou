@@ -29,7 +29,6 @@ type ViteEnvGraph = ViteDevEnv['moduleGraph']
 type ViteEnvModule = NonNullable<ReturnType<ViteEnvGraph['getModuleById']>>
 type ViteLegacyGraph = ViteServerArg['moduleGraph']
 type ViteLegacyModule = NonNullable<ReturnType<ViteLegacyGraph['getModuleById']>>
-type WebpackCompilerArg = Parameters<NonNullable<UnpluginOptions['webpack']>>[0]
 
 function createPartialStub<T>(partial: Partial<T>): T {
   return partial as T
@@ -400,7 +399,7 @@ await it('Should invalidate legacy Vite moduleGraph when server.environments is 
   })
 })
 
-await it('Should resolve config, localesDir, and dts.outDir relative to project root in Vite and Webpack', async () => {
+await it('Should resolve config, localesDir, and dts.outDir relative to project root in Vite', async () => {
   await withTempDir(async (projectRoot) => {
     await withTempDir(async (otherCwd) => {
       const customLocales = path.join(projectRoot, 'i18n')
@@ -424,6 +423,7 @@ await it('Should resolve config, localesDir, and dts.outDir relative to project 
       process.chdir(otherCwd)
       try {
         const vitePlugin = createPlugin()
+        assert.equal(vitePlugin.webpack, undefined)
         await callViteConfigResolved(vitePlugin, projectRoot)
         const viteCtx = createContexts()
         await callBuildStart(vitePlugin, viteCtx.buildContext)
@@ -431,21 +431,6 @@ await it('Should resolve config, localesDir, and dts.outDir relative to project 
         assert.ok(viteCtx.watchedFiles.has(path.join(projectRoot, 'kanjou.config.json')))
         const viteDts = await fs.readFile(path.join(customDts, 'locales.kanjou.d.ts'), 'utf-8')
         assert.match(viteDts, /title/)
-
-        await fs.rm(customDts, { recursive: true, force: true })
-
-        const wpPlugin = createPlugin()
-        assert.ok(wpPlugin.webpack)
-        wpPlugin.webpack(
-          createPartialStub<WebpackCompilerArg>({
-            options: createPartialStub<WebpackCompilerArg['options']>({ context: projectRoot }),
-          }),
-        )
-        const wpCtx = createContexts()
-        await callBuildStart(wpPlugin, wpCtx.buildContext)
-
-        const wpDts = await fs.readFile(path.join(customDts, 'locales.kanjou.d.ts'), 'utf-8')
-        assert.match(wpDts, /title/)
       } finally {
         process.chdir(prevCwd)
       }

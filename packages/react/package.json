@@ -28,6 +28,7 @@
   },
   "scripts": {
     "build": "tsdown",
+    "test": "node --test \"src/**/*.test.ts\"",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
@@ -45,5 +46,8 @@
   },
   "peerDependencies": {
     "react": "catalog:react"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
