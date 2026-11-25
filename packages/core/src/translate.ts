@@ -23,7 +23,7 @@ import type {
   Unit,
 } from './types'
 
-import { getSharedTranslateCache } from './cache'
+import { assertTranslateCache, getSharedTranslateCache } from './cache'
 import { getIntlFormatter } from './formatters'
 import { formatMessage, formatMessageParts } from './runtime'
 
@@ -59,6 +59,8 @@ export function createTranslate({
   cache = getSharedTranslateCache(),
   options,
 }: CreateTranslateOptions): Translate {
+  assertTranslateCache(cache)
+
   const baseContext: MessageContext = {
     locale,
     cache,

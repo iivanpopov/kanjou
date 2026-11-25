@@ -9,6 +9,7 @@ import type {
   Locale,
   Message,
   MessageContext,
+  MessageFormattedPart,
   MessageFunctionContext,
   MessageFunctionResult,
   MessageId,
@@ -19,7 +20,8 @@ import type {
   SelectOptions,
 } from './types'
 
-import { KanjouError, KanjouFormatError } from './errors'
+import { assertTranslateCache } from './cache'
+import { KanjouFormatError } from './errors'
 import { getIntlFormatter, isCompiledIntlOptions } from './formatters'
 
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
@@ -35,6 +37,9 @@ const DATE_LENGTH_VALUES = new Set(['long', 'medium', 'short'])
 const TIME_PRECISION_VALUES = new Set(['hour', 'minute', 'second'])
 const TIME_ZONE_STYLE_VALUES = new Set(['long', 'short'])
 const EMPTY_OPTIONS = Object.freeze({})
+const LOCALE_DIR_CACHE_MAX = 256
+const localeDirCache = new Map<string, 'ltr' | 'rtl'>()
+const fallbackValues = new WeakSet<object>()
 const RTL_SCRIPTS = new Set([
   'Arab',
   'Hebr',
@@ -67,21 +72,36 @@ const RTL_LANGS = new Set([
 
 export function getLocaleDirection(locale: string): 'ltr' | 'rtl' {
   if (!locale) return 'ltr'
+  const canCache = locale.length <= 128
+  if (canCache) {
+    const cached = localeDirCache.get(locale)
+    if (cached !== undefined) return cached
+  }
+
+  let dir: 'ltr' | 'rtl' = 'ltr'
   try {
     const loc = new Intl.Locale(locale) as Intl.Locale & {
       getTextInfo?: () => { direction?: string }
       textInfo?: { direction?: string }
     }
     const info = typeof loc.getTextInfo === 'function' ? loc.getTextInfo() : loc.textInfo
-    if (info?.direction === 'rtl') return 'rtl'
-    if (info?.direction === 'ltr') return 'ltr'
-    if (loc.script && RTL_SCRIPTS.has(loc.script)) return 'rtl'
-    if (RTL_LANGS.has(loc.language)) return 'rtl'
+    if (info?.direction === 'rtl') dir = 'rtl'
+    else if (info?.direction === 'ltr') dir = 'ltr'
+    else if (loc.script && RTL_SCRIPTS.has(loc.script)) dir = 'rtl'
+    else if (RTL_LANGS.has(loc.language)) dir = 'rtl'
   } catch {
     const base = locale.split(/[-_]/)[0]?.toLowerCase()
-    if (base && RTL_LANGS.has(base)) return 'rtl'
+    if (base && RTL_LANGS.has(base)) dir = 'rtl'
   }
-  return 'ltr'
+
+  if (canCache) {
+    if (localeDirCache.size >= LOCALE_DIR_CACHE_MAX) {
+      const oldest = localeDirCache.keys().next()
+      if (!oldest.done) localeDirCache.delete(oldest.value)
+    }
+    localeDirCache.set(locale, dir)
+  }
+  return dir
 }
 
 export function isolateBidi(
@@ -93,6 +113,29 @@ export function isolateBidi(
   if (valueDir === 'rtl') return `\u2067${text}\u2069`
   if (valueDir === 'ltr' && messageDir !== 'ltr') return `\u2066${text}\u2069`
   return text
+}
+
+function applyBidiIsolation(ctx: MessageContext, text: string, valueDir: BidiDirection): string {
+  if (text === '' || ctx.bidiIsolation === 'none') return text
+  const messageDir = ctx.dir ?? getLocaleDirection(ctx.locale)
+  return isolateBidi(text, valueDir, messageDir)
+}
+
+function reportFormatError(
+  ctx: MessageContext,
+  code: string,
+  message: string,
+  cause?: unknown,
+): void {
+  const onError = ctx.onError
+  if (!onError) return
+  onError(
+    new KanjouFormatError(
+      message,
+      { code, locale: ctx.locale, messageId: ctx.messageId ?? '' },
+      cause !== undefined ? { cause } : undefined,
+    ),
+  )
 }
 
 function isSupportedMessage(value: unknown): value is Message {
@@ -122,26 +165,27 @@ function coerceMessageResult(result: unknown): string {
   return String(result)
 }
 
-function partToText(part: MessagePart): string {
+function partToText(part: MessagePart, ctx?: MessageContext): string {
   if (part.type === 'markup') return ''
+  let text = ''
   if ('parts' in part && Array.isArray(part.parts) && part.parts.length > 0) {
-    let text = ''
     for (const sub of part.parts) {
       if (sub.value !== null && sub.value !== undefined) {
         text += String(sub.value)
       }
     }
-    return text
+  } else if ('value' in part && part.value !== null && part.value !== undefined) {
+    text = coerceMessageResult(part.value)
   }
-  if ('value' in part && part.value !== null && part.value !== undefined) {
-    return coerceMessageResult(part.value)
+  if (ctx && text !== '' && part.type !== 'text' && 'dir' in part && part.dir !== undefined) {
+    return applyBidiIsolation(ctx, text, part.dir)
   }
-  return ''
+  return text
 }
 
-function partsToString(parts: readonly MessagePart[]): string {
+function partsToString(parts: readonly MessagePart[], ctx?: MessageContext): string {
   let result = ''
-  for (const part of parts) result += partToText(part)
+  for (const part of parts) result += partToText(part, ctx)
   return result
 }
 
@@ -183,15 +227,67 @@ function parseDateOperand(value: unknown): Date | number | null {
   return null
 }
 
+type RawFormatResult =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly code: 'bad-operand' | 'bad-option'; readonly cause?: unknown }
+
+function formatNumberRaw(
+  ctx: MessageContext,
+  value: unknown,
+  opt?: FormatNumberOptions | CompiledIntlOptions<FormatNumberOptions>,
+): RawFormatResult {
+  assertTranslateCache(ctx.cache)
+  const num = parseNumberOperand(value)
+  if (num === null) return { ok: false, code: 'bad-operand' }
+  const slot = ctx.cache.number
+  try {
+    return {
+      ok: true,
+      text: getIntlFormatter(slot, ctx.locale, opt, Intl.NumberFormat).format(num),
+    }
+  } catch (err) {
+    return { ok: false, code: 'bad-option', cause: err }
+  }
+}
+
+function formatDateRaw(
+  ctx: MessageContext,
+  value: unknown,
+  opt?: FormatDateTimeOptions | CompiledIntlOptions<FormatDateTimeOptions>,
+): RawFormatResult {
+  assertTranslateCache(ctx.cache)
+  const d = parseDateOperand(value)
+  if (d === null) return { ok: false, code: 'bad-operand' }
+  const slot = ctx.cache.dateTime
+  try {
+    return {
+      ok: true,
+      text: getIntlFormatter(slot, ctx.locale, opt, Intl.DateTimeFormat).format(d),
+    }
+  } catch (err) {
+    return { ok: false, code: 'bad-option', cause: err }
+  }
+}
+
 export function rtNumber(
   ctx: MessageContext,
   value: unknown,
   opt?: FormatNumberOptions | CompiledIntlOptions<FormatNumberOptions>,
   fallback?: string,
 ): string {
-  const num = parseNumberOperand(value)
-  if (num === null) return fallback ?? '{:number}'
-  return getIntlFormatter(ctx.cache.number, ctx.locale, opt, Intl.NumberFormat).format(num)
+  const result = formatNumberRaw(ctx, value, opt)
+  if (!result.ok) {
+    reportFormatError(
+      ctx,
+      result.code,
+      result.code === 'bad-operand'
+        ? `Invalid numeric operand for :number in locale "${ctx.locale}"`
+        : `Invalid options for :number in locale "${ctx.locale}"`,
+      result.cause,
+    )
+    return applyBidiIsolation(ctx, fallback ?? '{:number}', 'auto')
+  }
+  return applyBidiIsolation(ctx, result.text, getLocaleDirection(ctx.locale))
 }
 
 export function rtDate(
@@ -200,9 +296,71 @@ export function rtDate(
   opt?: FormatDateTimeOptions | CompiledIntlOptions<FormatDateTimeOptions>,
   fallback?: string,
 ): string {
-  const d = parseDateOperand(value)
-  if (d === null) return fallback ?? '{:date}'
-  return getIntlFormatter(ctx.cache.dateTime, ctx.locale, opt, Intl.DateTimeFormat).format(d)
+  const result = formatDateRaw(ctx, value, opt)
+  if (!result.ok) {
+    reportFormatError(
+      ctx,
+      result.code,
+      result.code === 'bad-operand'
+        ? `Invalid date operand for :date in locale "${ctx.locale}"`
+        : `Invalid options for :date in locale "${ctx.locale}"`,
+      result.cause,
+    )
+    return applyBidiIsolation(ctx, fallback ?? '{:date}', 'auto')
+  }
+  return applyBidiIsolation(ctx, result.text, getLocaleDirection(ctx.locale))
+}
+
+export function rtNumberPart(
+  ctx: MessageContext,
+  value: unknown,
+  opt?: FormatNumberOptions | CompiledIntlOptions<FormatNumberOptions>,
+  fallback?: string,
+): MessageFormattedPart<'number' | 'fallback'> {
+  const result = formatNumberRaw(ctx, value, opt)
+  if (!result.ok) {
+    reportFormatError(
+      ctx,
+      result.code,
+      result.code === 'bad-operand'
+        ? `Invalid numeric operand for :number in locale "${ctx.locale}"`
+        : `Invalid options for :number in locale "${ctx.locale}"`,
+      result.cause,
+    )
+    return { type: 'fallback', dir: 'auto', value: fallback ?? '{:number}' }
+  }
+  return {
+    type: 'number',
+    locale: ctx.locale,
+    dir: getLocaleDirection(ctx.locale),
+    value: result.text,
+  }
+}
+
+export function rtDatePart(
+  ctx: MessageContext,
+  value: unknown,
+  opt?: FormatDateTimeOptions | CompiledIntlOptions<FormatDateTimeOptions>,
+  fallback?: string,
+): MessageFormattedPart<'datetime' | 'fallback'> {
+  const result = formatDateRaw(ctx, value, opt)
+  if (!result.ok) {
+    reportFormatError(
+      ctx,
+      result.code,
+      result.code === 'bad-operand'
+        ? `Invalid date operand for :date in locale "${ctx.locale}"`
+        : `Invalid options for :date in locale "${ctx.locale}"`,
+      result.cause,
+    )
+    return { type: 'fallback', dir: 'auto', value: fallback ?? '{:date}' }
+  }
+  return {
+    type: 'datetime',
+    locale: ctx.locale,
+    dir: getLocaleDirection(ctx.locale),
+    value: result.text,
+  }
 }
 
 export function rtInteger(value: unknown): number | bigint | null {
@@ -298,10 +456,28 @@ export function rtPlural(
   value: unknown,
   opt?: FormatPluralOptions,
 ): PluralRule {
+  assertTranslateCache(ctx.cache)
   const num = parseNumberOperand(value)
-  return getIntlFormatter(ctx.cache.plural, ctx.locale, opt, Intl.PluralRules).select(
-    num === null ? Number.NaN : Number(num),
-  )
+  if (num === null) {
+    reportFormatError(
+      ctx,
+      'bad-operand',
+      `Invalid numeric operand for :plural in locale "${ctx.locale}"`,
+    )
+    return 'other'
+  }
+  const slot = ctx.cache.plural
+  try {
+    return getIntlFormatter(slot, ctx.locale, opt, Intl.PluralRules).select(Number(num))
+  } catch (err) {
+    reportFormatError(
+      ctx,
+      'bad-option',
+      `Invalid options for :plural in locale "${ctx.locale}"`,
+      err,
+    )
+    return 'other'
+  }
 }
 
 export function rtNumberForSelection(
@@ -322,11 +498,29 @@ export function rtSelectPlural(
   num: number | bigint | null,
   options?: SelectOptions | CompiledIntlOptions<SelectOptions>,
 ): PluralRule | null {
+  assertTranslateCache(ctx.cache)
   const opt = isCompiledIntlOptions(options) ? options[0] : options
-  if (num === null || opt?.select === 'exact') return null
-  return getIntlFormatter(ctx.cache.plural, ctx.locale, options, Intl.PluralRules).select(
-    Number(num),
-  )
+  if (opt?.select === 'exact') return null
+  if (num === null) {
+    reportFormatError(
+      ctx,
+      'bad-operand',
+      `Invalid numeric operand for plural selection in locale "${ctx.locale}"`,
+    )
+    return null
+  }
+  const slot = ctx.cache.plural
+  try {
+    return getIntlFormatter(slot, ctx.locale, options, Intl.PluralRules).select(Number(num))
+  } catch (err) {
+    reportFormatError(
+      ctx,
+      'bad-option',
+      `Invalid options for plural selection in locale "${ctx.locale}"`,
+      err,
+    )
+    return null
+  }
 }
 
 export function rtSelect(
@@ -338,8 +532,18 @@ export function rtSelect(
   if (typeof value === 'object' && value !== null) {
     const result = value as MessageValue
     if (typeof result.selectKey === 'function') {
-      const key = result.selectKey(new Set(keys))
-      return key !== null && keys.has(key) ? key : null
+      try {
+        const key = result.selectKey(new Set(keys))
+        return key !== null && keys.has(key) ? key : null
+      } catch (err) {
+        reportFormatError(
+          ctx,
+          'function-error',
+          `Custom selector threw in locale "${ctx.locale}"`,
+          err,
+        )
+        return null
+      }
     }
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
@@ -357,7 +561,7 @@ export function rtSelect(
   return normalized !== key && keys.has(normalized) ? normalized : null
 }
 
-export function rtStr(value: unknown): string {
+function getRawStr(value: unknown): string {
   if (value === null || value === undefined) return ''
   if (typeof value === 'string') return value
   if (typeof value === 'object') {
@@ -372,12 +576,83 @@ export function rtStr(value: unknown): string {
   return coerceMessageResult(value)
 }
 
+function getValueDirection(value: unknown): BidiDirection {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'dir' in value &&
+    (value as MessageValue).dir !== undefined
+  ) {
+    return (value as MessageValue).dir!
+  }
+  return 'auto'
+}
+
+export function rtStr(value: unknown, ctx?: MessageContext): string {
+  const text = getRawStr(value)
+  if (!ctx || text === '') return text
+  if (typeof value === 'object' && value !== null && fallbackValues.has(value)) {
+    return text
+  }
+  return applyBidiIsolation(ctx, text, getValueDirection(value))
+}
+
+export function rtStrPart(ctx: MessageContext, value: unknown): MessageFormattedPart<'string'> {
+  const locale =
+    typeof value === 'object' &&
+    value !== null &&
+    'locale' in value &&
+    (value as MessageValue).locale !== undefined
+      ? (value as MessageValue).locale
+      : ctx.locale
+  return {
+    type: 'string',
+    locale,
+    dir: getValueDirection(value),
+    value: getRawStr(value),
+  }
+}
+
 export function rtVal(ctx: MessageContext, value: unknown, fallback = ''): string {
-  if (value === null || value === undefined) return fallback
+  if (value === null || value === undefined) {
+    reportFormatError(ctx, 'unresolved-variable', `Unresolved variable in locale "${ctx.locale}"`)
+    return applyBidiIsolation(ctx, fallback, 'auto')
+  }
   if (typeof value === 'number' || typeof value === 'bigint') {
     return rtNumber(ctx, value, undefined, fallback)
   }
-  return rtStr(value)
+  if (typeof value === 'object' && fallbackValues.has(value)) {
+    return getRawStr(value)
+  }
+  const text = getRawStr(value)
+  return applyBidiIsolation(ctx, text, getValueDirection(value))
+}
+
+export function rtValPart(
+  ctx: MessageContext,
+  value: unknown,
+  fallback = '',
+): MessageFormattedPart<'string' | 'number' | 'fallback'> {
+  if (value === null || value === undefined) {
+    reportFormatError(ctx, 'unresolved-variable', `Unresolved variable in locale "${ctx.locale}"`)
+    return { type: 'fallback', dir: 'auto', value: fallback }
+  }
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    return rtNumberPart(ctx, value, undefined, fallback)
+  }
+  return rtStrPart(ctx, value)
+}
+
+function createFallbackMessageValue(ctx: MessageContext, fallback: string): MessageValue {
+  const mv: MessageValue = {
+    type: 'fallback',
+    dir: 'auto',
+    value: fallback,
+    toString: () => applyBidiIsolation(ctx, fallback, 'auto'),
+    toParts: () => [{ type: 'fallback', dir: 'auto', value: fallback }],
+  }
+  fallbackValues.add(mv)
+  return mv
 }
 
 const fnContextCache = new WeakMap<
@@ -394,19 +669,50 @@ export function rtFn(
   operand: unknown,
   exprOpt?: Record<string, unknown>,
   literalOptionKeys?: readonly string[],
+  fallback?: string,
 ): MessageFunctionResult {
   const functions = ctx.functions
   const func = functions && Object.hasOwn(functions, name) ? functions[name] : undefined
+  const fb = fallback ?? `{:${name}}`
   if (!func) {
-    throw new KanjouError(`Unknown message function ":${name}"`)
+    reportFormatError(ctx, 'unknown-function', `Unknown message function ":${name}"`)
+    return createFallbackMessageValue(ctx, fb)
   }
   let entry = fnContextCache.get(ctx)
   if (!entry) {
     entry = {
       defaultContext: {
         locale: ctx.locale,
-        number: (value, opt) => rtNumber(ctx, value, opt),
-        date: (value, opt) => rtDate(ctx, value, opt),
+        number: (value, opt) => {
+          const res = formatNumberRaw(ctx, value, opt)
+          if (!res.ok) {
+            reportFormatError(
+              ctx,
+              res.code,
+              res.code === 'bad-operand'
+                ? `Invalid numeric operand for :number in locale "${ctx.locale}"`
+                : `Invalid options for :number in locale "${ctx.locale}"`,
+              res.cause,
+            )
+            return '{:number}'
+          }
+          return res.text
+        },
+        date: (value, opt) => {
+          const res = formatDateRaw(ctx, value, opt)
+          if (!res.ok) {
+            reportFormatError(
+              ctx,
+              res.code,
+              res.code === 'bad-operand'
+                ? `Invalid date operand for :date in locale "${ctx.locale}"`
+                : `Invalid options for :date in locale "${ctx.locale}"`,
+              res.cause,
+            )
+            return '{:date}'
+          }
+          return res.text
+        },
         plural: (value, opt) => rtPlural(ctx, value, opt),
         select: (value, keys, opt) => rtSelect(ctx, value, keys, opt),
         literalOptionKeys: new Set<string>(),
@@ -425,16 +731,55 @@ export function rtFn(
       contexts.set(literalOptionKeys, context)
     }
   }
-  return func(context, exprOpt ?? EMPTY_OPTIONS, operand)
+  try {
+    return func(context, exprOpt ?? EMPTY_OPTIONS, operand)
+  } catch (err) {
+    reportFormatError(
+      ctx,
+      'function-error',
+      `Message function ":${name}" failed in locale "${ctx.locale}"`,
+      err,
+    )
+    return createFallbackMessageValue(ctx, fb)
+  }
 }
 
-export function rtParts(value: unknown): MessagePart[] {
+export function rtParts(value: unknown, ctx?: MessageContext): MessagePart[] {
   if (value === null || value === undefined) return []
   if (typeof value === 'object' && typeof (value as MessageValue).toParts === 'function') {
-    return (value as MessageValue).toParts!()
+    const mv = value as MessageValue
+    const rawParts = mv.toParts!()
+    if (mv.dir === undefined && mv.locale === undefined) return rawParts
+    const out: MessagePart[] = []
+    for (const part of rawParts) {
+      if (part.type === 'text' || part.type === 'markup') {
+        out.push(part)
+        continue
+      }
+      const formatted = part as MessageFormattedPart
+      const needsDir = mv.dir !== undefined && formatted.dir === undefined
+      const needsLocale = mv.locale !== undefined && formatted.locale === undefined
+      if (!needsDir && !needsLocale) {
+        out.push(part)
+        continue
+      }
+      const cloned: MessageFormattedPart = { ...formatted }
+      if (needsDir) cloned.dir = mv.dir
+      if (needsLocale) cloned.locale = mv.locale
+      out.push(cloned)
+    }
+    return out
   }
-  const text = rtStr(value)
-  return text === '' ? [] : [{ type: 'text', value: text }]
+  const text = getRawStr(value)
+  if (text === '') return []
+  return [
+    {
+      type: 'string',
+      dir: 'auto',
+      ...(ctx ? { locale: ctx.locale } : {}),
+      value: text,
+    },
+  ]
 }
 
 export function formatMessage<Id extends string = MessageId>(
@@ -448,22 +793,32 @@ export function formatMessage<Id extends string = MessageId>(
   if (!isSupportedMessage(message)) return id
   if (typeof message === 'string') return message
 
+  const activeContext =
+    context.onError && context.messageId === undefined ? { ...context, messageId: id } : context
+
   try {
-    if (typeof message === 'function') return message(values, context)
+    if (typeof message === 'function') {
+      return coerceMessageResult(message(values, activeContext))
+    }
     if ('render' in message && typeof message.render === 'function') {
-      const rendered = message.render(values, context, false)
-      return typeof rendered === 'string' ? rendered : partsToString(rendered)
+      const rendered = message.render(values, activeContext, false)
+      return Array.isArray(rendered)
+        ? partsToString(rendered, activeContext)
+        : coerceMessageResult(rendered)
     }
     if ('parts' in message && typeof message.parts === 'function') {
-      return partsToString(message.parts(values, context))
+      const rendered = message.parts(values, activeContext)
+      return Array.isArray(rendered) ? partsToString(rendered, activeContext) : ''
     }
     return id
   } catch (err) {
-    throw new KanjouFormatError(
+    reportFormatError(
+      activeContext,
+      'format-error',
       `Failed to format message "${id}" for locale "${locale}"`,
-      { code: 'format-error', locale, messageId: id },
-      { cause: err },
+      err,
     )
+    return id
   }
 }
 
@@ -485,23 +840,29 @@ export function formatMessageParts<Id extends string>(
   if (!isSupportedMessage(message)) return toTextParts(id)
   if (typeof message === 'string') return toTextParts(message)
 
+  const activeContext =
+    context.onError && context.messageId === undefined ? { ...context, messageId: id } : context
+
   try {
     if (typeof message === 'function') {
-      return toTextParts(message(values, context))
+      return toTextParts(coerceMessageResult(message(values, activeContext)))
     }
     if ('render' in message && typeof message.render === 'function') {
-      const rendered = message.render(values, context, true)
-      return Array.isArray(rendered) ? rendered : toTextParts(rendered)
+      const rendered = message.render(values, activeContext, true)
+      return Array.isArray(rendered) ? rendered : toTextParts(coerceMessageResult(rendered))
     }
     if ('parts' in message && typeof message.parts === 'function') {
-      return message.parts(values, context)
+      const rendered = message.parts(values, activeContext)
+      return Array.isArray(rendered) ? rendered : []
     }
     return toTextParts(id)
   } catch (err) {
-    throw new KanjouFormatError(
+    reportFormatError(
+      activeContext,
+      'format-error',
       `Failed to format message parts "${id}" for locale "${locale}"`,
-      { code: 'format-error', locale, messageId: id },
-      { cause: err },
+      err,
     )
+    return toTextParts(id)
   }
 }

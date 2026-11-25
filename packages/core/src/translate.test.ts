@@ -1,23 +1,29 @@
 import { compileMessages } from '@kanjou/generator'
-import { describe, expect, expectTypeOf, it } from 'vitest'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
+import type { Translate } from './translate'
 import type {
   BuiltinFunctions,
   CompiledMessage,
   CompiledPartsMessage,
   CompiledRichMessage,
+  Duration,
+  FormatDurationOptions,
   Functions,
+  InferFunctionParts,
   InferPartsType,
   Message,
   MessageContext,
   MessageFunction,
   MessageMarkupPart,
   MessagePart,
+  MessagePartsMap,
   MessageTextPart,
   MessageValue,
+  MessageValues,
 } from './types'
 
-import { createTranslateCache } from './cache'
+import { createTranslateCache, TranslateCache } from './cache'
 import { KanjouError, KanjouFormatError } from './errors'
 import { getIntlFormatter } from './formatters'
 import * as coreRuntime from './runtime'
@@ -29,11 +35,16 @@ import {
   rtCurrencyOpts,
   rtDate,
   rtDateOpts,
+  rtDatePart,
   rtInteger,
   rtNumber,
+  rtNumberPart,
   rtOffset,
+  rtParts,
   rtSelect,
   rtSelectPlural,
+  rtStrPart,
+  rtValPart,
 } from './runtime'
 import { createMessageStore } from './store'
 import { createTranslate } from './translate'
@@ -238,23 +249,25 @@ it('Should return plain text messages unchanged', () => {
 })
 
 it('Should interpolate simple variable placeholders', () => {
-  expect(tEn('simple.basic', { name: 'Ada' })).toBe('Hi, Ada!')
+  expect(tEn('simple.basic', { name: 'Ada' })).toBe('Hi, \u2068Ada\u2069!')
 })
 
 // 2. Inputs & variable forms
 it('Should interpolate multiple variables in a single message', () => {
-  expect(tEn('simple.multiple', { first: 'One', second: 'Two' })).toBe('One and Two')
+  expect(tEn('simple.multiple', { first: 'One', second: 'Two' })).toBe(
+    '\u2068One\u2069 and \u2068Two\u2069',
+  )
 })
 
 it('Should resolve flat dotted keys without nested object traversal', () => {
   expect(tEn.unsafe('simple.dotted', { user: { profile: { name: 'Nested' } } })).toBe(
-    'Hello, {$user.profile.name}!',
+    'Hello, \u2068{$user.profile.name}\u2069!',
   )
-  expect(tEn('simple.dotted', { 'user.profile.name': 'Flat' })).toBe('Hello, Flat!')
+  expect(tEn('simple.dotted', { 'user.profile.name': 'Flat' })).toBe('Hello, \u2068Flat\u2069!')
 })
 
 it('Should resolve hyphenated variable names', () => {
-  expect(tEn('simple.hyphenated', { 'user-name': 'dash' })).toBe('Value: dash')
+  expect(tEn('simple.hyphenated', { 'user-name': 'dash' })).toBe('Value: \u2068dash\u2069')
 })
 
 it('Should escape backticks, template syntax, backslashes, and newlines', () => {
@@ -263,12 +276,12 @@ it('Should escape backticks, template syntax, backslashes, and newlines', () => 
   expect(tEn('plain.escapes')).toBe(
     `Backtick \`code\`, template ${tplA}, backslash \\ and newline\nnext`,
   )
-  expect(tEn('simple.escapes', { name: 'Ivan' })).toBe(`Template ${tplB} \`Ivan\` \\`)
+  expect(tEn('simple.escapes', { name: 'Ivan' })).toBe(`Template ${tplB} \`\u2068Ivan\u2069\` \\`)
 })
 
 it('Should fall back to placeholder syntax when a variable is missing or null', () => {
-  expect(tEn('simple.basic', {})).toBe('Hi, {$name}!')
-  expect(tEn.unsafe('simple.basic', { name: null })).toBe('Hi, {$name}!')
+  expect(tEn('simple.basic', {})).toBe('Hi, \u2068{$name}\u2069!')
+  expect(tEn.unsafe('simple.basic', { name: null })).toBe('Hi, \u2068{$name}\u2069!')
 })
 
 // 3. Built-in and draft functions
@@ -348,8 +361,8 @@ describe('declarations', () => {
   })
 
   it('Should preserve placeholder fallback for raw .local aliases when missing', () => {
-    expect(tEn('decl.localRawFallback', {})).toBe('Alias: {$alias}')
-    expect(tEn('decl.localRawFallback', { missing: 'ok' })).toBe('Alias: ok')
+    expect(tEn('decl.localRawFallback', {})).toBe('Alias: \u2068{$alias}\u2069')
+    expect(tEn('decl.localRawFallback', { missing: 'ok' })).toBe('Alias: \u2068ok\u2069')
   })
 
   it('Should evaluate .input against original input while .local uses current scope', () => {
@@ -539,7 +552,7 @@ describe('markup and parts', () => {
   })
 
   it('Should preserve raw .local fallback inside markup messages', () => {
-    expect(tEn('markup.localRaw', {})).toBe('Hi {$alias}')
+    expect(tEn('markup.localRaw', {})).toBe('Hi \u2068{$alias}\u2069')
   })
 })
 
@@ -589,7 +602,7 @@ silver guest {{Silver}}
     expect(tEn('custom.plainReturn', { x: 12.345 })).toBe('PlainFn: 12.3')
     expect(tEn.parts('custom.plainReturn', { x: 12.345 })).toEqual([
       { type: 'text', value: 'PlainFn: ' },
-      { type: 'text', value: '12.3' },
+      { type: 'string', dir: 'auto', value: '12.3' },
     ])
   })
 
@@ -650,7 +663,7 @@ it('Should render interpolation and static markup without accessing cache', () =
 
   expect(
     formatMessage('en', runtimeMessages, 'simple.basic', { name: 'Ada' }, unavailableContext),
-  ).toBe('Hi, Ada!')
+  ).toBe('Hi, \u2068Ada\u2069!')
   expect(
     formatMessageParts(
       'en',
@@ -694,26 +707,16 @@ it('Should share a formatter between compiled and equivalent direct number optio
     total: '{$n :number minimumFractionDigits=2 maximumFractionDigits=2}',
   })
   const cache = createTranslateCache()
-  const numberCache = cache.number
-  const added: string[] = []
-  const t = createTranslate({
-    locale: 'en',
-    messages,
-    cache: {
-      ...cache,
-      number: {
-        get: (key) => numberCache.get(key),
-        set(key, formatter) {
-          added.push(key)
-          numberCache.set(key, formatter)
-        },
-      },
-    },
-  })
+  const spy = vi.spyOn(Intl, 'NumberFormat')
+  try {
+    const t = createTranslate({ locale: 'en', messages, cache })
 
-  expect(t('total', { n: 1 })).toBe('1.00')
-  expect(t.number(2.5, { maximumFractionDigits: 2, minimumFractionDigits: 2 })).toBe('2.50')
-  expect(added).toHaveLength(1)
+    expect(t('total', { n: 1 })).toBe('1.00')
+    expect(t.number(2.5, { maximumFractionDigits: 2, minimumFractionDigits: 2 })).toBe('2.50')
+    expect(spy).toHaveBeenCalledTimes(1)
+  } finally {
+    spy.mockRestore()
+  }
 })
 
 it('Should read current options on direct number calls', () => {
@@ -726,12 +729,34 @@ it('Should read current options on direct number calls', () => {
 
 // 8. Edge & error cases
 it('Should not leak Object.prototype properties as variable values', () => {
-  expect(tEn('simple.proto', {})).toBe('Proto: {$toString} / {$constructor}')
+  expect(tEn('simple.proto', {})).toBe(
+    'Proto: \u2068{$toString}\u2069 / \u2068{$constructor}\u2069',
+  )
 })
 
-it('Should throw KanjouFormatError when an unknown runtime function is called', () => {
-  expect(() => tEn('custom.unknown', { x: 1 })).toThrow(KanjouFormatError)
-  expect(() => tEn.parts('custom.unknown', { x: 1 })).toThrow(KanjouFormatError)
+it('Should recover with fallback and notify onError when an unknown runtime function is called', () => {
+  const errors: KanjouFormatError[] = []
+  const t = createTranslate({
+    locale: 'en',
+    messages: runtimeMessages,
+    options: {
+      onError: (err) => {
+        errors.push(err)
+      },
+    },
+  })
+
+  expect(t('custom.unknown', { x: 1 })).toBe('Bad: \u2068{:doesNotExist}\u2069')
+  expect(t.parts('custom.unknown', { x: 1 })).toEqual([
+    { type: 'text', value: 'Bad: ' },
+    { type: 'fallback', dir: 'auto', value: '{:doesNotExist}' },
+  ])
+  expect(errors).toHaveLength(2)
+  expect(errors[0]).toBeInstanceOf(KanjouFormatError)
+  expect(errors[0].code).toBe('unknown-function')
+  expect(errors[0].messageId).toBe('custom.unknown')
+  expect(errors[0].locale).toBe('en')
+  expect('values' in errors[0]).toBe(false)
 })
 
 describe('runtime safety and fallbacks', () => {
@@ -853,8 +878,8 @@ describe('runtime safety and fallbacks', () => {
     ]
 
     for (const invalid of invalidNumbers) {
-      expect(rtNumber(ctx, invalid)).toBe('{:number}')
-      expect(rtNumber(ctx, invalid, undefined, '{$x}')).toBe('{$x}')
+      expect(rtNumber(ctx, invalid)).toBe('\u2068{:number}\u2069')
+      expect(rtNumber(ctx, invalid, undefined, '{$x}')).toBe('\u2068{$x}\u2069')
       expect(rtInteger(invalid)).toBeNull()
       expect(rtOffset(invalid, 1)).toBeNull()
     }
@@ -866,11 +891,11 @@ describe('runtime safety and fallbacks', () => {
     expect(rtOffset(10, 'abc')).toBeNull()
     expect(rtOffset(10, 2, true)).toBe(8)
 
-    expect(rtDate(ctx, undefined)).toBe('{:date}')
-    expect(rtDate(ctx, null, undefined, '{$d}')).toBe('{$d}')
-    expect(rtDate(ctx, new Date(Number.NaN))).toBe('{:date}')
-    expect(rtDate(ctx, 'not-a-date')).toBe('{:date}')
-    expect(rtDate(ctx, '')).toBe('{:date}')
+    expect(rtDate(ctx, undefined)).toBe('\u2068{:date}\u2069')
+    expect(rtDate(ctx, null, undefined, '{$d}')).toBe('\u2068{$d}\u2069')
+    expect(rtDate(ctx, new Date(Number.NaN))).toBe('\u2068{:date}\u2069')
+    expect(rtDate(ctx, 'not-a-date')).toBe('\u2068{:date}\u2069')
+    expect(rtDate(ctx, '')).toBe('\u2068{:date}\u2069')
     expect(rtDate(ctx, sampleDate, { timeZone: 'UTC' })).toBe('3/15/2026')
   })
 
@@ -953,28 +978,28 @@ describe('compiler edge cases and MF2 compliance', () => {
     const t = createTranslate({ locale: 'en', messages })
 
     for (const id of ['num', 'int', 'pct', 'cur', 'unit', 'off'] as const) {
-      expect(t.unsafe(id, {})).toBe('{$n}')
-      expect(t.unsafe(id, { n: null })).toBe('{$n}')
-      expect(t.unsafe(id, { n: 'abc' })).toBe('{$n}')
-      expect(t.parts.unsafe(id, {})).toEqual([{ type: 'text', value: '{$n}' }])
+      expect(t.unsafe(id, {})).toBe('\u2068{$n}\u2069')
+      expect(t.unsafe(id, { n: null })).toBe('\u2068{$n}\u2069')
+      expect(t.unsafe(id, { n: 'abc' })).toBe('\u2068{$n}\u2069')
+      expect(t.parts.unsafe(id, {})).toEqual([{ type: 'text', value: '\u2068{$n}\u2069' }])
     }
 
     for (const id of ['date', 'time', 'dt'] as const) {
-      expect(t.unsafe(id, {})).toBe('{$d}')
-      expect(t.unsafe(id, { d: null })).toBe('{$d}')
-      expect(t.unsafe(id, { d: 'not-a-date' })).toBe('{$d}')
-      expect(t.parts.unsafe(id, {})).toEqual([{ type: 'text', value: '{$d}' }])
+      expect(t.unsafe(id, {})).toBe('\u2068{$d}\u2069')
+      expect(t.unsafe(id, { d: null })).toBe('\u2068{$d}\u2069')
+      expect(t.unsafe(id, { d: 'not-a-date' })).toBe('\u2068{$d}\u2069')
+      expect(t.parts.unsafe(id, {})).toEqual([{ type: 'text', value: '\u2068{$d}\u2069' }])
     }
 
-    expect(t.unsafe('litNum')).toBe('{|abc|}')
-    expect(t.unsafe('noArgNum')).toBe('{:number}')
-    expect(t.unsafe('inputNum', {})).toBe('V: {$n}')
-    expect(t.unsafe('localNum', {})).toBe('V: {$x}')
-    expect(t.parts.unsafe('localNum', {})).toEqual([{ type: 'text', value: 'V: {$x}' }])
+    expect(t.unsafe('litNum')).toBe('\u2068{|abc|}\u2069')
+    expect(t.unsafe('noArgNum')).toBe('\u2068{:number}\u2069')
+    expect(t.unsafe('inputNum', {})).toBe('V: \u2068{$n}\u2069')
+    expect(t.unsafe('localNum', {})).toBe('V: \u2068{$x}\u2069')
+    expect(t.parts.unsafe('localNum', {})).toEqual([{ type: 'text', value: 'V: \u2068{$x}\u2069' }])
     expect(t.parts.unsafe('localNumMarkup', {})).toEqual([
       { type: 'text', value: 'V: ' },
       { type: 'markup', kind: 'open', name: 'b' },
-      { type: 'text', value: '{$x}' },
+      { type: 'text', value: '\u2068{$x}\u2069' },
       { type: 'markup', kind: 'close', name: 'b' },
     ])
   })
@@ -986,7 +1011,7 @@ describe('compiler edge cases and MF2 compliance', () => {
     const t = createTranslate({ locale: 'en', messages })
 
     for (const invalid of ['0x10', '0b101', '0o17', 'Infinity', '+1', '01', '.5', '1.']) {
-      expect(t.unsafe('num', { n: invalid })).toBe('{$n}')
+      expect(t.unsafe('num', { n: invalid })).toBe('\u2068{$n}\u2069')
     }
     expect(t.unsafe('num', { n: '42.5' })).toBe('42.5')
     expect(t.unsafe('num', { n: '1e3' })).toBe('1,000')
@@ -1001,11 +1026,11 @@ describe('compiler edge cases and MF2 compliance', () => {
     })
     const t = createTranslate({ locale: 'en', messages })
 
-    expect(t.unsafe('dyn', { n: 10 })).toBe('{$n}')
-    expect(t.unsafe('dyn', { n: 10, delta: 'abc' })).toBe('{$n}')
-    expect(t.unsafe('dyn', { n: 10, delta: 1.5 })).toBe('{$n}')
-    expect(t.unsafe('dyn', { n: null, delta: 2 })).toBe('{$n}')
-    expect(t.unsafe('fracLit', { n: 10 })).toBe('{$n}')
+    expect(t.unsafe('dyn', { n: 10 })).toBe('\u2068{$n}\u2069')
+    expect(t.unsafe('dyn', { n: 10, delta: 'abc' })).toBe('\u2068{$n}\u2069')
+    expect(t.unsafe('dyn', { n: 10, delta: 1.5 })).toBe('\u2068{$n}\u2069')
+    expect(t.unsafe('dyn', { n: null, delta: 2 })).toBe('\u2068{$n}\u2069')
+    expect(t.unsafe('fracLit', { n: 10 })).toBe('\u2068{$n}\u2069')
     expect(t.unsafe('negDyn', { n: 10, delta: 3 })).toBe('7')
   })
 
@@ -1031,7 +1056,7 @@ one {{{$b} item}}
     const t = createTranslate({ locale: 'en', messages, options: { functions: { wrap } } })
 
     expect(t.unsafe('numAlias', { n: 3 })).toBe('3.00')
-    expect(t.unsafe('numAlias', {})).toBe('{$b}')
+    expect(t.unsafe('numAlias', {})).toBe('\u2068{$b}\u2069')
     expect(t.unsafe('curAlias', { n: 12.5 })).toBe('$12.50')
     expect(t.unsafe('dateAlias', { d: sampleDate })).toBe('Mar 15, 2026')
     expect(t.unsafe('pctAlias', { n: 0.25 })).toBe('25%')
@@ -1100,19 +1125,28 @@ admin {{{$boom}}}
       return `v:${String(operand)}`
     }
 
+    const errors: KanjouFormatError[] = []
     const t = createTranslate({
       locale: 'en',
       messages,
-      options: { functions: { unusedFn, throwFn, sharedFn } },
+      options: {
+        functions: { unusedFn, throwFn, sharedFn },
+        onError: (err) => {
+          errors.push(err)
+        },
+      },
     })
 
-    expect(t.unsafe('unusedCustom', { name: 'Ada' })).toBe('OK: Ada')
+    expect(t.unsafe('unusedCustom', { name: 'Ada' })).toBe('OK: \u2068Ada\u2069')
     expect(unusedCalls).toBe(0)
     expect(t.unsafe('unusedUnknown', {})).toBe('Safe')
     expect(t.unsafe('branchLazy', { role: 'guest' })).toBe('Safe')
     expect(throwingCalls).toBe(0)
-    expect(() => t.unsafe('branchLazy', { role: 'admin' })).toThrow(KanjouFormatError)
+    expect(t.unsafe('branchLazy', { role: 'admin' })).toBe('\u2068{:throwFn}\u2069')
     expect(throwingCalls).toBe(1)
+    expect(errors).toHaveLength(1)
+    expect(errors[0].code).toBe('function-error')
+    expect(errors[0].messageId).toBe('branchLazy')
     expect(t.unsafe('shared', { x: 7 })).toBe('v:7 / v:7')
     expect(sharedCalls).toBe(1)
   })
@@ -1224,12 +1258,12 @@ caf\u00e9 {{Matched: {$word}}}
     })
     const t = createTranslate({ locale: 'en', messages })
 
-    expect(t.unsafe('nameLen', { name: 'Ada' })).toBe('{$name.length}')
-    expect(t.unsafe('numCtor', { a: 42 })).toBe('{$a.constructor}')
-    expect(t.unsafe('numMethod', { n: 42 })).toBe('{$n.toFixed}')
-    expect(t.unsafe('arrLen', { arr: ['a', 'b', 'c'] })).toBe('{$arr.length}')
+    expect(t.unsafe('nameLen', { name: 'Ada' })).toBe('\u2068{$name.length}\u2069')
+    expect(t.unsafe('numCtor', { a: 42 })).toBe('\u2068{$a.constructor}\u2069')
+    expect(t.unsafe('numMethod', { n: 42 })).toBe('\u2068{$n.toFixed}\u2069')
+    expect(t.unsafe('arrLen', { arr: ['a', 'b', 'c'] })).toBe('\u2068{$arr.length}\u2069')
     expect(t.unsafe('arrLen', { 'arr.length': 3 })).toBe('3')
-    expect(t.unsafe('objProto', { obj: {} })).toBe('{$obj.toString}')
+    expect(t.unsafe('objProto', { obj: {} })).toBe('\u2068{$obj.toString}\u2069')
   })
 
   it('Should support string mode toString and parts mode toParts when markup and custom functions coexist', () => {
@@ -1276,7 +1310,7 @@ caf\u00e9 {{Matched: {$word}}}
 
     expect(t.unsafe('bareNum', { n: 1234 })).toBe('Count: 1,234')
     expect(t.unsafe('bareNum', { n: 1234567n })).toBe('Count: 1,234,567')
-    expect(t.unsafe('bareNum', {})).toBe('Count: {$n}')
+    expect(t.unsafe('bareNum', {})).toBe('Count: \u2068{$n}\u2069')
     expect(t.parts.unsafe('bareParts', { n: 1234 })).toEqual([
       { type: 'markup', kind: 'open', name: 'b' },
       { type: 'text', value: '1,234' },
@@ -1321,9 +1355,9 @@ caf\u00e9 {{Matched: {$word}}}
     })
     const t = createTranslate({ locale: 'en', messages })
 
-    expect(t.unsafe('offsetBoth', { n: 10 })).toBe('{$n}')
-    expect(t.unsafe('offsetNeg', { n: 10 })).toBe('{$n}')
-    expect(t.unsafe('offsetDynNeg', { n: 10, d: -2 })).toBe('{$n}')
+    expect(t.unsafe('offsetBoth', { n: 10 })).toBe('\u2068{$n}\u2069')
+    expect(t.unsafe('offsetNeg', { n: 10 })).toBe('\u2068{$n}\u2069')
+    expect(t.unsafe('offsetDynNeg', { n: 10, d: -2 })).toBe('\u2068{$n}\u2069')
   })
 
   it('Should select the fallback variant when matching on non-selectable built-ins', () => {
@@ -1368,6 +1402,8 @@ describe('M0b core contracts: errors, readonly locale, compiled types, bidi, and
     const t = createTranslate({ locale: 'en', messages: { hi: 'Hi' } })
     expect('messages' in t).toBe(false)
     expect(t.locale).toBe('en')
+    expectTypeOf<'messages' extends keyof Translate ? true : false>().toEqualTypeOf<false>()
+    expectTypeOf<Translate['locale']>().toEqualTypeOf<string>()
     const desc = Object.getOwnPropertyDescriptor(t, 'locale')
     expect(desc?.writable).toBe(false)
     expect(desc?.configurable).toBe(false)
@@ -1382,6 +1418,9 @@ describe('M0b core contracts: errors, readonly locale, compiled types, bidi, and
     expectTypeOf<ReturnType<CompiledRichMessage['render']>>().toEqualTypeOf<
       string | MessagePart[]
     >()
+    expectTypeOf<CompiledMessage>().toMatchTypeOf<Message>()
+    expectTypeOf<CompiledPartsMessage>().toMatchTypeOf<Message>()
+    expectTypeOf<CompiledRichMessage>().toMatchTypeOf<Message>()
   })
 
   it('Should compute locale text direction and apply Unicode bidi isolates', () => {
@@ -1430,5 +1469,683 @@ describe('M0b core contracts: errors, readonly locale, compiled types, bidi, and
     unsubEn()
     store.set('en', { a: 'Updated' })
     expect(enCalls).toBe(2)
+  })
+})
+
+describe('M1 core fixes: duration, direct helpers, and formatter cache', () => {
+  it('Should format durations with t.duration, enforce Duration types, and propagate Intl errors without onError', () => {
+    const errors: KanjouFormatError[] = []
+    const t = createTranslate({
+      locale: 'en',
+      messages: {},
+      options: {
+        onError: (err) => {
+          errors.push(err)
+        },
+      },
+    })
+
+    expect(t.duration({ hours: 1, minutes: 30 })).toBe('1 hr, 30 min')
+    expect(t.duration({ hours: 1, minutes: 30 }, { style: 'digital' })).toBe('1:30:00')
+    expectTypeOf<Parameters<Translate['duration']>[0]>().toEqualTypeOf<Duration>()
+    expectTypeOf<Parameters<Translate['duration']>[1]>().toEqualTypeOf<
+      FormatDurationOptions | undefined
+    >()
+
+    let caught: unknown
+    try {
+      t.duration({ hours: 1.5 })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(RangeError)
+    expect(caught).not.toBeInstanceOf(KanjouError)
+    expect(errors).toHaveLength(0)
+  })
+
+  ;[
+    ['t.date with invalid Date', (t: Translate) => t.date(new Date(Number.NaN)), RangeError],
+    ['t.relative with NaN', (t: Translate) => t.relative(Number.NaN, 'day'), RangeError],
+    [
+      't.number missing currency code',
+      (t: Translate) => t.number(1, { style: 'currency' }),
+      TypeError,
+    ],
+    [
+      't.display invalid region code',
+      (t: Translate) => t.display('not_a_region_code!', { type: 'region' }),
+      RangeError,
+    ],
+  ].forEach(([label, invoke, expectedError]) => {
+    it(`Should propagate direct Intl errors without KanjouError wrapping or onError for ${String(label)}`, () => {
+      const errors: KanjouFormatError[] = []
+      const t = createTranslate({
+        locale: 'en',
+        messages: {},
+        options: {
+          onError: (err) => {
+            errors.push(err)
+          },
+        },
+      })
+
+      let caught: unknown
+      try {
+        ;(invoke as (t: Translate) => unknown)(t)
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(expectedError as typeof Error)
+      expect(caught).not.toBeInstanceOf(KanjouError)
+      expect(errors).toHaveLength(0)
+    })
+  })
+
+  ;[
+    -1,
+    -0.5,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '10',
+    null,
+  ].forEach((maxSize) => {
+    it(`Should reject invalid maxSize=${String(maxSize)} with RangeError`, () => {
+      expect(() => createTranslateCache({ maxSize: maxSize as number })).toThrow(RangeError)
+    })
+  })
+
+  it('Should disable caching when maxSize is 0 or -0 and enforce LRU eviction when maxSize is positive', () => {
+    const spy = vi.spyOn(Intl, 'NumberFormat')
+    try {
+      const disabledCache = createTranslateCache({ maxSize: 0 })
+      const tDisabled = createTranslate({ locale: 'en', messages: {}, cache: disabledCache })
+      expect(tDisabled.number(1.5)).toBe('1.5')
+      expect(tDisabled.number(1.5)).toBe('1.5')
+      expect(spy).toHaveBeenCalledTimes(2)
+
+      const negZeroCache = createTranslateCache({ maxSize: -0 })
+      const tNegZero = createTranslate({ locale: 'en', messages: {}, cache: negZeroCache })
+      expect(tNegZero.number(2.5)).toBe('2.5')
+      expect(tNegZero.number(2.5)).toBe('2.5')
+      expect(spy).toHaveBeenCalledTimes(4)
+
+      spy.mockClear()
+      const lruCache = createTranslateCache({ maxSize: 2 })
+      const tLru = createTranslate({ locale: 'en', messages: {}, cache: lruCache })
+      expect(tLru.number(1.234, { maximumFractionDigits: 1 })).toBe('1.2')
+      expect(tLru.number(1.234, { maximumFractionDigits: 2 })).toBe('1.23')
+      expect(spy).toHaveBeenCalledTimes(2)
+
+      // Hit 1-digit to promote it, then insert 3-digit to evict 2-digit
+      expect(tLru.number(2.345, { maximumFractionDigits: 1 })).toBe('2.3')
+      expect(tLru.number(1.2345, { maximumFractionDigits: 3 })).toBe('1.235')
+      expect(spy).toHaveBeenCalledTimes(3)
+
+      // 1-digit should still be cached, 2-digit should reconstruct
+      expect(tLru.number(3.456, { maximumFractionDigits: 1 })).toBe('3.5')
+      expect(spy).toHaveBeenCalledTimes(3)
+      expect(tLru.number(3.456, { maximumFractionDigits: 2 })).toBe('3.46')
+      expect(spy).toHaveBeenCalledTimes(4)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('Should keep TranslateCache and its slots opaque without get or set and reject forged caches', () => {
+    const cache = createTranslateCache()
+    expect(Object.isFrozen(cache)).toBe(true)
+    expect('get' in cache).toBe(false)
+    expect('set' in cache).toBe(false)
+
+    const slotNames = [
+      'dateTime',
+      'number',
+      'plural',
+      'list',
+      'display',
+      'relative',
+      'duration',
+    ] as const
+    expect(Object.keys(cache)).toEqual([...slotNames])
+    for (const slotName of slotNames) {
+      const slot = cache[slotName]
+      expect(Object.isFrozen(slot)).toBe(true)
+      expect(Object.keys(slot)).toEqual([])
+      expect('get' in slot).toBe(false)
+      expect('set' in slot).toBe(false)
+    }
+
+    const forgedCaches: unknown[] = [
+      {},
+      Object.assign({}, cache),
+      Object.create(TranslateCache.prototype),
+      Object.assign({}, cache, {
+        number: {
+          get() {
+            return undefined
+          },
+          set() {},
+        },
+      }),
+      {
+        dateTime: Object.create(cache.dateTime),
+        number: cache.number,
+        plural: cache.plural,
+        list: cache.list,
+        display: cache.display,
+        relative: cache.relative,
+        duration: cache.duration,
+      },
+    ]
+
+    for (const forged of forgedCaches) {
+      expect(() =>
+        createTranslate({ locale: 'en', messages: {}, cache: forged as TranslateCache }),
+      ).toThrow(TypeError)
+      expect(() =>
+        getIntlFormatter(forged as TranslateCache, 'number', 'en', undefined, Intl.NumberFormat),
+      ).toThrow(TypeError)
+    }
+
+    expect(() =>
+      getIntlFormatter(cache.number, 'en', undefined, Intl.DateTimeFormat as never),
+    ).toThrow(TypeError)
+
+    const f4 = getIntlFormatter(cache.number, 'en', { maximumFractionDigits: 2 }, Intl.NumberFormat)
+    const f5 = getIntlFormatter(
+      cache,
+      'number',
+      'en',
+      { maximumFractionDigits: 2 },
+      Intl.NumberFormat,
+    )
+    expect(f5).toBe(f4)
+  })
+
+  it('Should namespace formatter cache by kind and enforce maxSize independently per formatter kind', () => {
+    const numSpy = vi.spyOn(Intl, 'NumberFormat')
+    const dateSpy = vi.spyOn(Intl, 'DateTimeFormat')
+    try {
+      const cache = createTranslateCache({ maxSize: 1 })
+      const t = createTranslate({ locale: 'en', messages: {}, cache })
+
+      expect(t.number(1234.5)).toBe('1,234.5')
+      expect(t.date(sampleDate, { timeZone: 'UTC' })).toBe('3/15/2026')
+      expect(t.plural(1)).toBe('one')
+      expect(t.list(['a', 'b'])).toBe('a and b')
+      expect(t.relative(1, 'day')).toBe('in 1 day')
+      expect(t.duration({ hours: 1 })).toBe('1 hr')
+      expect(t.display('en', { type: 'language' })).toBe('English')
+
+      expect(numSpy).toHaveBeenCalledTimes(1)
+      expect(dateSpy).toHaveBeenCalledTimes(1)
+
+      // Subsequent calls to number/date must remain cached despite all other kinds being used with maxSize: 1
+      expect(t.number(99)).toBe('99')
+      expect(t.date(sampleDate, { timeZone: 'UTC' })).toBe('3/15/2026')
+      expect(numSpy).toHaveBeenCalledTimes(1)
+      expect(dateSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      numSpy.mockRestore()
+      dateSpy.mockRestore()
+    }
+  })
+
+  it('Should bypass formatter cache for non-plain prototypes, getters, and non-canonical options while ignoring unused fields', () => {
+    class MoneyOptions {
+      get minimumFractionDigits(): number {
+        return 2
+      }
+      get maximumFractionDigits(): number {
+        return 2
+      }
+    }
+
+    const cache = createTranslateCache()
+    const t = createTranslate({ locale: 'en', messages: {}, cache })
+
+    expect(t.number(1.5, new MoneyOptions())).toBe('1.50')
+    expect(t.number(1.5)).toBe('1.5')
+
+    const nonEnumOpts: Record<string, unknown> = {}
+    Object.defineProperty(nonEnumOpts, 'minimumFractionDigits', {
+      value: 2,
+      enumerable: false,
+    })
+    expect(t.number(1.5, nonEnumOpts as never)).toBe('1.50')
+    expect(t.number(1.5)).toBe('1.5')
+
+    let maxDigits = 1
+    const getterOpts = {
+      get maximumFractionDigits(): number {
+        return maxDigits
+      },
+    }
+    expect(t.number(1.234, getterOpts)).toBe('1.2')
+    maxDigits = 2
+    expect(t.number(1.234, getterOpts)).toBe('1.23')
+
+    expect(t.number(1.5, { minimumFractionDigits: null } as never)).toBe('1.5')
+    expect(() => t.number(1.5, { minimumFractionDigits: Number.NaN })).toThrow(RangeError)
+    expect(
+      t.number(1.234, {
+        maximumFractionDigits: {
+          valueOf: () => 1,
+        },
+      } as never),
+    ).toBe('1.2')
+    expect(t.number(1.234)).toBe('1.234')
+
+    const spy = vi.spyOn(Intl, 'NumberFormat')
+    try {
+      const circular: Record<string, unknown> = {}
+      circular.self = circular
+      expect(t.number(1.234, { maximumFractionDigits: 2, unusedA: 1 } as never)).toBe('1.23')
+      expect(t.number(1.234, { maximumFractionDigits: 2, unusedB: circular } as never)).toBe('1.23')
+      expect(
+        t.number(1.234, {
+          maximumFractionDigits: 2,
+          get unusedGetter() {
+            throw new Error('unused getter should never be read')
+          },
+        } as never),
+      ).toBe('1.23')
+      expect(spy).toHaveBeenCalledTimes(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('Should bound formatter cache key size and bypass oversized keys without evicting valid entries', () => {
+    const spy = vi.spyOn(Intl, 'NumberFormat')
+    try {
+      const cache = createTranslateCache({ maxSize: 1 })
+      const t = createTranslate({ locale: 'en', messages: {}, cache })
+
+      expect(t.number(1.5)).toBe('1.5')
+      expect(spy).toHaveBeenCalledTimes(1)
+
+      const longLocale = `en-x-${Array.from({ length: 200 }, () => 'abcdefgh').join('-')}`
+      const tLong = createTranslate({ locale: longLocale, messages: {}, cache })
+      expect(tLong.number(1.5)).toBe('1.5')
+      expect(tLong.number(1.5)).toBe('1.5')
+      expect(spy).toHaveBeenCalledTimes(3)
+
+      // Existing 'en' entry must not be evicted by bypassed oversized keys
+      expect(t.number(2.5)).toBe('2.5')
+      expect(spy).toHaveBeenCalledTimes(3)
+
+      // Oversized unused field is stripped so valid option caches cleanly
+      const bigUnused = 'k'.repeat(5000)
+      expect(t.number(1.234, { maximumFractionDigits: 2, bigUnused } as never)).toBe('1.23')
+      expect(t.number(2.345, { maximumFractionDigits: 2, bigUnused } as never)).toBe('2.35')
+      expect(spy).toHaveBeenCalledTimes(4)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('Should cache dates without explicit timeZone and isolate entries with explicit timeZone', () => {
+    const nodeEnv = (
+      globalThis as unknown as { process: { env: Record<string, string | undefined> } }
+    ).process.env
+    const prevTz = nodeEnv.TZ
+    const ts = new Date('2026-03-15T17:00:00Z')
+    const opts = { hour: 'numeric', minute: '2-digit' } as const
+    const spy = vi.spyOn(Intl, 'DateTimeFormat')
+    try {
+      nodeEnv.TZ = 'UTC'
+      const t = createTranslate({ locale: 'en', messages: {}, cache: createTranslateCache() })
+      expect(t.date(ts, opts)).toBe('5:00 PM')
+      expect(spy).toHaveBeenCalledTimes(1)
+
+      nodeEnv.TZ = 'America/New_York'
+      expect(t.date(ts, opts)).toBe('5:00 PM')
+      expect(spy).toHaveBeenCalledTimes(1)
+
+      expect(t.date(ts, { ...opts, timeZone: 'America/New_York' })).toBe('1:00 PM')
+      expect(t.date(ts, { ...opts, timeZone: 'UTC' })).toBe('5:00 PM')
+      expect(spy).toHaveBeenCalledTimes(3)
+    } finally {
+      spy.mockRestore()
+      if (prevTz === undefined) {
+        delete nodeEnv.TZ
+      } else {
+        nodeEnv.TZ = prevTz
+      }
+    }
+  })
+})
+
+describe('M1 shared contracts: bidi, onError, parts, and packaging', () => {
+  it('Should resolve flat dotted variable keys and infer InferFunctionParts / MessageValues shapes', () => {
+    const messages = compileBundle({
+      profile: 'User: {$user.name}',
+    })
+    const t = createTranslate({ locale: 'en', messages })
+
+    expect(t.unsafe('profile', { 'user.name': 'Ada' })).toBe('User: \u2068Ada\u2069')
+    expect(t.unsafe('profile', { user: { name: 'Nested' } })).toBe('User: \u2068{$user.name}\u2069')
+
+    expectTypeOf<InferFunctionParts<'number'>>().toEqualTypeOf<'number'>()
+    expectTypeOf<InferFunctionParts<'date'>>().toEqualTypeOf<'datetime'>()
+    expectTypeOf<MessagePart<InferFunctionParts<'number'>>>().toEqualTypeOf<
+      | MessageTextPart
+      | MessageMarkupPart
+      | {
+          type: 'number'
+          locale?: string
+          dir?: 'ltr' | 'rtl' | 'auto'
+          value?: unknown
+          parts?: readonly { type: string; value: string }[]
+        }
+    >()
+    expectTypeOf<MessagePartsMap>().toEqualTypeOf<{}>()
+    expectTypeOf<MessageValues<'missing'>>().toEqualTypeOf<Record<string, string | number>>()
+  })
+
+  it('Should publish @kanjou/core as ESM-only with engines.node >=24 and no legacy main or types fields', () => {
+    const nodeProcess = (
+      globalThis as unknown as {
+        process: {
+          getBuiltinModule: (id: string) => {
+            readFileSync: (url: URL, encoding: string) => string
+            readdirSync: (url: URL) => string[]
+          }
+        }
+      }
+    ).process
+    const nodeFs = nodeProcess.getBuiltinModule('node:fs')
+    const pkgJson = JSON.parse(
+      nodeFs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as {
+      type?: string
+      main?: string
+      types?: string
+      typings?: string
+      engines?: Record<string, string>
+      exports?: Record<string, Record<string, string>>
+    }
+
+    expect(pkgJson.type).toBe('module')
+    expect(pkgJson.engines?.node).toBe('>=24')
+    expect(pkgJson.main).toBeUndefined()
+    expect(pkgJson.types).toBeUndefined()
+    expect(pkgJson.typings).toBeUndefined()
+    expect(pkgJson.exports?.['.']).toEqual({
+      types: './dist/index.d.mts',
+      import: './dist/index.mjs',
+    })
+
+    const distFiles = nodeFs.readdirSync(new URL('../dist', import.meta.url)).sort()
+    expect(distFiles).toEqual(['index.d.mts', 'index.mjs'])
+  })
+
+  ;(
+    [
+      [
+        'en default auto interpolation',
+        'en',
+        undefined,
+        'Hello {$name}!',
+        { name: 'Ada' },
+        'Hello \u2068Ada\u2069!',
+      ],
+      [
+        'ar default auto interpolation',
+        'ar',
+        undefined,
+        'مرحبا {$name}!',
+        { name: 'Ada' },
+        'مرحبا \u2068Ada\u2069!',
+      ],
+      [
+        'ar :number wraps with RLI/PDI',
+        'ar',
+        undefined,
+        'العدد: {$n :number}',
+        { n: 42 },
+        'العدد: \u206742\u2069',
+      ],
+      [
+        'en :number omits isolate marks in ltr',
+        'en',
+        undefined,
+        'Count: {$n :number}',
+        { n: 42 },
+        'Count: 42',
+      ],
+      [
+        'en with dir=rtl wraps ltr :number with LRI/PDI',
+        'en',
+        { dir: 'rtl' as const },
+        'Count: {$n :number}',
+        { n: 42 },
+        'Count: \u206642\u2069',
+      ],
+      [
+        'en with bidiIsolation=none omits all isolates',
+        'en',
+        { bidiIsolation: 'none' as const },
+        'Hello {$name} {$missing}!',
+        { name: 'Ada' },
+        'Hello Ada {$missing}!',
+      ],
+    ] as [
+      string,
+      string,
+      { dir?: 'rtl'; bidiIsolation?: 'none' } | undefined,
+      string,
+      Record<string, unknown>,
+      string,
+    ][]
+  ).forEach(([label, locale, opts, source, values, expected]) => {
+    it(`Should apply TR35-79 default bidi strategy for ${label}`, () => {
+      const messages = compileBundle({ msg: source })
+      const t = createTranslate({
+        locale,
+        messages,
+        options: opts,
+      })
+      expect(t.unsafe('msg', values)).toBe(expected)
+    })
+  })
+
+  it('Should report KanjouFormatError to onError and recover with MF2 fallback without allocating when onError is omitted', () => {
+    const messages = compileBundle({
+      unknownFn: 'X: {$x :noSuchFn}',
+      throwFn: 'Y: {$x :boomFn}',
+      badOperand: 'N: {$n :number}',
+      badOption: 'C: {$n :currency currency=$cur}',
+      unresolved: 'U: {$missing}',
+    })
+    const boomFn: MessageFunction = () => {
+      throw new Error('boom')
+    }
+
+    const errors: KanjouFormatError[] = []
+    const tWithError = createTranslate({
+      locale: 'en',
+      messages,
+      options: {
+        functions: { boomFn },
+        onError: (err) => {
+          errors.push(err)
+        },
+      },
+    })
+    const tSilent = createTranslate({
+      locale: 'en',
+      messages,
+      options: { functions: { boomFn } },
+    })
+
+    const cases: [string, Record<string, unknown>, string, string][] = [
+      ['unknownFn', { x: 1 }, 'X: \u2068{:noSuchFn}\u2069', 'unknown-function'],
+      ['throwFn', { x: 1 }, 'Y: \u2068{:boomFn}\u2069', 'function-error'],
+      ['badOperand', { n: 'bad' }, 'N: \u2068{$n}\u2069', 'bad-operand'],
+      ['badOption', { n: 10, cur: 'INVALID' }, 'C: \u2068{$n}\u2069', 'bad-option'],
+      ['unresolved', {}, 'U: \u2068{$missing}\u2069', 'unresolved-variable'],
+    ]
+
+    for (const [id, vals, expectedOutput, expectedCode] of cases) {
+      expect(tWithError.unsafe(id, vals)).toBe(expectedOutput)
+      expect(tSilent.unsafe(id, vals)).toBe(expectedOutput)
+      const err = errors.at(-1)
+      expect(err).toBeInstanceOf(KanjouFormatError)
+      expect(err).toBeInstanceOf(KanjouError)
+      expect(err?.code).toBe(expectedCode)
+      expect(err?.messageId).toBe(id)
+      expect(err?.locale).toBe('en')
+      expect('values' in (err ?? {})).toBe(false)
+    }
+    expect(errors).toHaveLength(cases.length)
+
+    // Missing catalog entries and direct Intl helper errors must never invoke onError
+    expect(tWithError.unsafe('does.not.exist')).toBe('does.not.exist')
+    expect(tWithError.parts.unsafe('does.not.exist')).toEqual([
+      { type: 'text', value: 'does.not.exist' },
+    ])
+    expect(() => tWithError.number(1, { style: 'currency', currency: 'INVALID' })).toThrow(
+      RangeError,
+    )
+    expect(errors).toHaveLength(cases.length)
+
+    // When onError is omitted, formatMessage does not construct KanjouFormatError
+    const warnSpy = vi.spyOn(console, 'warn')
+    const errorSpy = vi.spyOn(console, 'error')
+    try {
+      expect(tSilent.unsafe('unknownFn', { x: 1 })).toBe('X: \u2068{:noSuchFn}\u2069')
+      expect(warnSpy).not.toHaveBeenCalled()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('Should return id/text-part for missing or unrecognized messages and empty string/array for intentionally empty messages without calling onError', () => {
+    const errors: KanjouFormatError[] = []
+    const messages = {
+      emptyStr: '',
+      emptyFn: () => '',
+      emptyParts: { parts: () => [] },
+      emptyRender: {
+        render: (_v: unknown, _r: MessageContext, asParts: boolean) => (asParts ? [] : ''),
+      },
+      badPartsObj: { parts: 42 },
+      badRenderObj: { render: 42 },
+      numEntry: 42,
+      boolEntry: false,
+      nullEntry: null,
+    } as unknown as Record<string, Message>
+
+    const t = createTranslate({
+      locale: 'en',
+      messages,
+      options: {
+        onError: (err) => {
+          errors.push(err)
+        },
+      },
+    })
+
+    for (const missingId of [
+      'missing.key',
+      'toString',
+      'badPartsObj',
+      'badRenderObj',
+      'numEntry',
+      'boolEntry',
+      'nullEntry',
+    ]) {
+      expect(t.unsafe(missingId)).toBe(missingId)
+      expect(t.parts.unsafe(missingId)).toEqual([{ type: 'text', value: missingId }])
+    }
+
+    expect(t.unsafe('')).toBe('')
+    expect(t.parts.unsafe('')).toEqual([])
+
+    for (const emptyId of ['emptyStr', 'emptyFn', 'emptyParts', 'emptyRender']) {
+      expect(t.unsafe(emptyId)).toBe('')
+      expect(t.parts.unsafe(emptyId)).toEqual([])
+    }
+
+    expect(errors).toHaveLength(0)
+  })
+
+  it('Should preserve dir and locale on MessageFormattedPart from parts helpers and match t() bidi isolation via partsToString', () => {
+    const cache = createTranslateCache()
+    const arCtx: MessageContext = { cache, locale: 'ar' }
+    const enCtx: MessageContext = { cache, locale: 'en' }
+
+    expect(rtNumberPart(arCtx, 42)).toEqual({
+      type: 'number',
+      locale: 'ar',
+      dir: 'rtl',
+      value: '42',
+    })
+    expect(rtDatePart(arCtx, sampleDate, { timeZone: 'UTC' })).toEqual({
+      type: 'datetime',
+      locale: 'ar',
+      dir: 'rtl',
+      value: new Intl.DateTimeFormat('ar', { timeZone: 'UTC' }).format(sampleDate),
+    })
+    expect(rtStrPart(enCtx, { dir: 'rtl', locale: 'he', value: 'שלום' })).toEqual({
+      type: 'string',
+      locale: 'he',
+      dir: 'rtl',
+      value: 'שלום',
+    })
+    expect(rtValPart(enCtx, undefined, '{$x}')).toEqual({
+      type: 'fallback',
+      dir: 'auto',
+      value: '{$x}',
+    })
+    expect(
+      rtParts({
+        dir: 'rtl',
+        locale: 'he',
+        toParts: () => [{ type: 'badge', value: 'שלום' }],
+      }),
+    ).toEqual([{ type: 'badge', dir: 'rtl', locale: 'he', value: 'שלום' }])
+
+    const richMessages: Record<string, Message> = {
+      arRich: {
+        render: (_v, runtime, asParts) => {
+          const numPart = rtNumberPart(runtime, 42)
+          const strPart = rtStrPart(runtime, 'Ada')
+          const parts: MessagePart[] = [
+            { type: 'text', value: 'العدد: ' },
+            numPart,
+            { type: 'text', value: ' ' },
+            strPart,
+          ]
+          return asParts ? parts : parts
+        },
+      },
+      enRtlOverride: {
+        parts: (_v, runtime) => [rtNumberPart({ ...runtime, locale: 'en' }, 42)],
+      },
+    }
+
+    const tAr = createTranslate({ locale: 'ar', messages: richMessages, cache })
+    expect(tAr.parts.unsafe('arRich')).toEqual([
+      { type: 'text', value: 'العدد: ' },
+      { type: 'number', locale: 'ar', dir: 'rtl', value: '42' },
+      { type: 'text', value: ' ' },
+      { type: 'string', locale: 'ar', dir: 'auto', value: 'Ada' },
+    ])
+    expect(tAr.unsafe('arRich')).toBe('العدد: \u206742\u2069 \u2068Ada\u2069')
+
+    const tEnRtl = createTranslate({
+      locale: 'en',
+      messages: richMessages,
+      cache,
+      options: { dir: 'rtl' },
+    })
+    expect(tEnRtl.unsafe('enRtlOverride')).toBe('\u206642\u2069')
   })
 })
