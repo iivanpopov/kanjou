@@ -1,24 +1,16 @@
-output:
-  - meta
-  - summary
-  - success
-  - failure
-  - execution_out
-  - skips
-
 pre-commit:
   piped: true
   jobs:
     - name: fmt
-      run: pnpm oxfmt --no-error-on-unmatched-pattern {staged_files}
+      run: vp fmt --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
     - name: lint
-      run: pnpm oxlint --fix --no-error-on-unmatched-pattern {staged_files}
+      run: vp lint --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
     - name: build
-      run: pnpm --filter "./packages/*" --reporter=append-only build
+      run: vp run --cache --filter "./packages/*" build
 
 prepare-commit-msg:
   commands:

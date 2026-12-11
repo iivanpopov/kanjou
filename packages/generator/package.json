@@ -13,10 +13,10 @@
     "import": "./dist/index.mjs"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "vp pack",
     "prepublishOnly": "pnpm build"
   },
-  "devDependencies": {
-    "tsdown": "catalog:"
+  "dependencies": {
+    "messageformat": "^4.1.0"
   }
 }

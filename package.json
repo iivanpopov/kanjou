@@ -2,13 +2,13 @@
   "name": "kanjou",
   "private": true,
   "license": "ISC",
-  "author": "Ivan Popov <iivanpopov@proton.me>",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter \"./packages/*\" build",
+    "build": "vp run --cache --filter \"./packages/*\" build",
     "release": "pnpm build && changeset publish",
-    "fmt": "oxfmt",
-    "lint": "oxlint",
+    "check": "vp check",
+    "fmt": "vp fmt",
+    "lint": "vp lint",
     "test": "pnpm -r --if-present test",
     "prepare": "lefthook install"
   },
@@ -17,9 +17,7 @@
     "@changesets/cli": "^3.0.3",
     "@types/node": "catalog:",
     "lefthook": "^2.2.2",
-    "oxfmt": "^0.80.0",
-    "oxlint": "^1.95.0",
-    "oxlint-tsgolint": "^7.0.2008",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vite-plus": "^1.10.0"
   }
 }
