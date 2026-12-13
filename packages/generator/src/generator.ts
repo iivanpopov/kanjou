@@ -1,3 +1,5 @@
+import { LRUCache } from './lru'
+
 export const NodeKind = {
   Variable: 0,
   Formatter: 1,
@@ -27,15 +29,19 @@ export type MarkupNode =
   | [kind: typeof NodeKind.Markup, tag: string, props: Record<string, any> | null]
   | [kind: typeof NodeKind.Markup, tag: string, props: Record<string, any> | null, children: Node[]]
 
-export type Node = VariableNode | FormatterNode | SelectorNode | MarkupNode
+export type Node = string | VariableNode | FormatterNode | SelectorNode | MarkupNode
 export type Message = string | Node[]
 export type Formatter = [formatterID: number, options: Record<string, any>]
 
 export type Namespace = [Formatter[], Message[]]
 
-export const generateNamespace = (_messages: Record<string, string>): Namespace => {
-  const formatters: Formatter[] = []
-  const compiledMessages: Message[] = []
+export class Generator {
+  cache = new LRUCache<string, Message>()
 
-  return [formatters, compiledMessages]
+  generateNamespace = (_messages: Record<string, string>): Namespace => {
+    const formatters: Formatter[] = []
+    const compiledMessages: Message[] = []
+
+    return [formatters, compiledMessages]
+  }
 }

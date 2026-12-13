@@ -50,7 +50,11 @@ importers:
 
   packages/cli: {}
 
-  packages/core: {}
+  packages/core:
+    devDependencies:
+      '@kanjou/generator':
+        specifier: workspace:*
+        version: link:../generator
 
   packages/generator:
     dependencies:
