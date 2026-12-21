@@ -1,12 +1,7 @@
-import type { Formatter, Namespace, Node } from '@kanjou/generator'
+import type { Format, FormatterFunction, Namespace, Node } from './contract'
 
+import { NodeKind } from './contract'
 import { KanjouError } from './error'
-
-export type FormatterFunction = (
-  locale: string,
-  value: any,
-  options?: Record<string, any>,
-) => string
 
 export const translate = (
   namespaces: Map<number, Namespace>,
@@ -15,8 +10,9 @@ export const translate = (
   functions: FormatterFunction[],
   vars?: Record<string, any>,
 ) => {
-  const namespace = namespaces.get(key >>> 16)
-  if (!namespace) throw new KanjouError(`Namespace ${key >>> 16} does not exist`)
+  const ns = key >>> 16
+  const namespace = namespaces.get(ns)
+  if (!namespace) throw new KanjouError(`Namespace ${ns} does not exist`)
 
   const message = namespace[1][key & 0xffff]
   if (typeof message === 'string') return message
@@ -26,7 +22,7 @@ export const translate = (
 
 const evaluate = (
   nodes: Node[],
-  formats: Formatter[],
+  formats: Format[],
   locale: string,
   functions: FormatterFunction[],
   vars?: Record<string, any>,
@@ -36,16 +32,46 @@ const evaluate = (
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
 
-    if (typeof node === 'string') translated += node
-    if (node[0] === 0) translated += vars?.[node[1]]
-    if (node[0] === 1) {
-      const [id, options] = formats[node[2]]
-      translated += functions[id](locale, vars?.[node[1]], options)
+    if (typeof node === 'string') {
+      translated += node
+    } else if (node[0] === NodeKind.Variable) {
+      translated += vars?.[node[1]]
+    } else if (node[0] === NodeKind.Format) {
+      const format = formats[node[2]]
+      translated += functions[format[0]](locale, vars?.[node[1]], format[1])
+    } else if (node[0] === NodeKind.Selector) {
+      const selectors = node[1]
+      const variants = node[2]
+      const values: (string | undefined)[] = []
+
+      for (let j = 0; j < selectors.length; j++) {
+        const selector = selectors[j]
+        const isString = typeof selector === 'string'
+        const raw = vars?.[isString ? selector : selector[0]]
+
+        if (raw === undefined) {
+          values.push(undefined, undefined)
+        } else {
+          const format = isString ? undefined : formats[selector[1]]
+          values.push(String(raw), format && functions[format[0]](locale, raw, format[1]))
+        }
+      }
+
+      for (let j = 0; j < variants.length; j++) {
+        const keys = variants[j][0]
+        let k = 0
+
+        for (; k < keys.length; k++) {
+          const key = keys[k]
+          if (key !== '*' && key !== values[k * 2] && key !== values[k * 2 + 1]) break
+        }
+
+        if (k === keys.length) {
+          translated += evaluate(variants[j][1], formats, locale, functions, vars)
+          break
+        }
+      }
     }
-    // if (node[0] === 2) {
-    // const [inputs, variants] = formats[node[2]]
-    // translated += functions[id](locale, vars?.[node[1]], options)
-    // }
   }
 
   return translated

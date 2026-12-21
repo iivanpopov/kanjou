@@ -22,9 +22,6 @@ features:
   - icon: 🛡️
     title: Fully Type-Safe
     details: Autocomplete on keys, compile-time validation of values, and inferred types for custom functions.
-  - icon: 🎨
-    title: Rich Text
-    details: Map MF2 markup tags to React components. Wrap translations in any custom component.
   - icon: 📦
     title: Browser API
     details: Format dates, times, numbers, currencies, durations, lists, and relative times via the native Intl API.

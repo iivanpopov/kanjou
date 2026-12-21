@@ -1,5 +1,5 @@
 export class LRUCache<Key = string, Value = unknown> extends Map<Key, Value> {
-  override get(key: Key): Value | undefined {
+  get(key: Key): Value | undefined {
     const value = super.get(key) as Value
     if (!value) return undefined
     super.delete(key)
@@ -7,7 +7,7 @@ export class LRUCache<Key = string, Value = unknown> extends Map<Key, Value> {
     return value
   }
 
-  override set(key: Key, value: Value): this {
+  set(key: Key, value: Value): this {
     if (super.has(key)) {
       super.delete(key)
     } else if (this.size >= 1000) {

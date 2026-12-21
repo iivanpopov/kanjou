@@ -17,6 +17,7 @@
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
+    "@kanjou/core": "workspace:*",
     "messageformat": "^4.1.0"
   }
 }

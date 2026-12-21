@@ -15,8 +15,5 @@
   "scripts": {
     "build": "vp pack",
     "prepublishOnly": "pnpm build"
-  },
-  "devDependencies": {
-    "@kanjou/generator": "workspace:*"
   }
 }
