@@ -7,13 +7,27 @@ import { APP_NAME } from "#app/_/constants/site"
 
 import css from "#assets/styles/app.css?url"
 
+const SEARCH_HOT_KEYS = [
+  {
+    key: (event: KeyboardEvent) => event.metaKey || event.ctrlKey,
+    display: "Ctrl",
+  },
+  {
+    key: (event: KeyboardEvent) => event.code === "KeyK" || event.key.toLowerCase() === "k",
+    display: "K",
+  },
+]
+
 const RootComponent = () => (
   <html suppressHydrationWarning>
     <head>
       <HeadContent />
     </head>
     <body className="flex min-h-screen flex-col">
-      <RootProvider theme={{ defaultTheme: "dark" }} search={{ SearchDialog: DocsSearchDialog }}>
+      <RootProvider
+        theme={{ defaultTheme: "dark" }}
+        search={{ SearchDialog: DocsSearchDialog, hotKey: SEARCH_HOT_KEYS }}
+      >
         <Outlet />
       </RootProvider>
       <Scripts />
