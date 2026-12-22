@@ -4,7 +4,8 @@ import { staticFunctionMiddleware } from "@tanstack/start-static-server-function
 import { useFumadocsLoader } from "fumadocs-core/source/client"
 import { DocsLayout } from "fumadocs-ui/layouts/docs"
 
-import { baseOptions } from "#app/_/lib/base-options"
+import { Brand } from "#app/_/components/brand"
+import { GITHUB_URL } from "#app/_/constants/site"
 import { source } from "#app/_/lib/source"
 
 const loadPageTree = createServerFn({ method: "GET" })
@@ -17,7 +18,7 @@ const Layout = () => {
   const data = useFumadocsLoader(Route.useLoaderData())
 
   return (
-    <DocsLayout {...baseOptions()} tree={data.pageTree}>
+    <DocsLayout nav={{ title: <Brand /> }} githubUrl={GITHUB_URL} tree={data.pageTree}>
       <Outlet />
     </DocsLayout>
   )

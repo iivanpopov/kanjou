@@ -30,8 +30,8 @@ importers:
         specifier: ^0.1.0
         version: 0.1.0(oxfmt@0.83.0(vite-plus@1.11.1(@types/node@26.6.7)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.27.7)(jiti@2.7.0)(oxlint-tsgolint@7.0.2008)(terser@5.51.2)(typescript@7.1.2)(yaml@2.9.1)))(vite-plus@1.11.1(@types/node@26.6.7)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.27.7)(jiti@2.7.0)(oxlint-tsgolint@7.0.2008)(terser@5.51.2)(typescript@7.1.2)(yaml@2.9.1))
       '@rofd/lint':
-        specifier: ^0.3.0
-        version: 0.3.0(oxlint@1.98.0(oxlint-tsgolint@7.0.2008)(vite-plus@1.11.1(@types/node@26.6.7)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.27.7)(jiti@2.7.0)(oxlint-tsgolint@7.0.2008)(terser@5.51.2)(typescript@7.1.2)(yaml@2.9.1)))
+        specifier: ^0.3.1
+        version: 0.3.1(oxlint@1.98.0(oxlint-tsgolint@7.0.2008)(vite-plus@1.11.1(@types/node@26.6.7)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.27.7)(jiti@2.7.0)(oxlint-tsgolint@7.0.2008)(terser@5.51.2)(typescript@7.1.2)(yaml@2.9.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.7
@@ -1124,8 +1124,8 @@ packages:
   '@poppinss/exception@1.2.3':
     resolution: {integrity: sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw==}
 
-  '@rofd/lint@0.3.0':
-    resolution: {integrity: sha512-lZsPVU/rt+DjeLrDi/wFY2EgTAG7B0HmDH2bP6iih86+HkOBosNnXh3xysBwq2ECZYfntvnD9JwPlKjjyf6dgA==}
+  '@rofd/lint@0.3.1':
+    resolution: {integrity: sha512-pcG69khXGAjW1rjU4cLZDq+A2p4p7WapzHVau7TpgxhlrJ4/c7oUtSc0hndFip/UBPkRl8jS0mOR7Wbke9ZYOQ==}
     peerDependencies:
       oxlint: '>=1.0.0'
     peerDependenciesMeta:
@@ -4306,7 +4306,7 @@ snapshots:
 
   '@poppinss/exception@1.2.3': {}
 
-  '@rofd/lint@0.3.0(oxlint@1.98.0(oxlint-tsgolint@7.0.2008)(vite-plus@1.11.1(@types/node@26.6.7)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.27.7)(jiti@2.7.0)(oxlint-tsgolint@7.0.2008)(terser@5.51.2)(typescript@7.1.2)(yaml@2.9.1)))':
+  '@rofd/lint@0.3.1(oxlint@1.98.0(oxlint-tsgolint@7.0.2008)(vite-plus@1.11.1(@types/node@26.6.7)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.27.7)(jiti@2.7.0)(oxlint-tsgolint@7.0.2008)(terser@5.51.2)(typescript@7.1.2)(yaml@2.9.1)))':
     optionalDependencies:
       oxlint: 1.98.0(oxlint-tsgolint@7.0.2008)(vite-plus@1.11.1(@types/node@26.6.7)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.27.7)(jiti@2.7.0)(oxlint-tsgolint@7.0.2008)(terser@5.51.2)(typescript@7.1.2)(yaml@2.9.1))
 

@@ -1,6 +1,6 @@
 import { createGetUrl } from "fumadocs-core/source"
 
-import { DOCS_IMAGE_ROUTE } from "../constants/site"
+import { DOCS_IMAGE_ROUTE } from "../constants/site.ts"
 
 const getImageUrl = createGetUrl(DOCS_IMAGE_ROUTE)
 
