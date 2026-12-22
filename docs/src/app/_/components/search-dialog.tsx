@@ -14,11 +14,13 @@ import {
 } from "fumadocs-ui/components/dialog/search"
 import { useI18n } from "fumadocs-ui/contexts/i18n"
 
+import { SEARCH_ROUTE } from "#app/_/constants/site"
+
 type DocsSearchDialogProps = SharedProps
 
 export const DocsSearchDialog = (props: DocsSearchDialogProps) => {
   const i18n = useI18n()
-  const search = useStaticSearch({ locale: i18n.locale })
+  const search = useStaticSearch({ from: SEARCH_ROUTE, locale: i18n.locale })
 
   return (
     <SearchDialog {...search} {...props}>

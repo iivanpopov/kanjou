@@ -1,7 +1,7 @@
 import { llms, loader } from "fumadocs-core/source"
 import { defineDocs } from "fumadocs-mdx/macro"
 
-import { docsRoute } from "#app/_/lib/site"
+import { DOCS_ROUTE } from "#app/_/constants/site"
 
 const docs = defineDocs({
   dir: "content/docs",
@@ -10,7 +10,7 @@ const docs = defineDocs({
 export const docsClient = docs.client()
 
 export const source = loader(docs.toFumadocsSource(), {
-  baseUrl: docsRoute,
+  baseUrl: DOCS_ROUTE,
 })
 
 export const docsLlms = llms(source, {

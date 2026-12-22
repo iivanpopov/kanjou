@@ -8,8 +8,8 @@ import {
 } from "fumadocs-ui/layouts/docs/page"
 import { use } from "react"
 
-import { useMdxComponents } from "#app/_/components/mdx"
-import { gitConfig } from "#app/_/lib/site"
+import { GIT_CONFIG } from "#app/_/constants/site"
+import { getMdxComponents } from "#app/_/lib/mdx"
 import { docsClient } from "#app/_/lib/source"
 
 interface DocContentProps {
@@ -34,11 +34,11 @@ export const DocContent = (props: DocContentProps) => {
         <MarkdownCopyButton markdownUrl={props.markdownUrl} />
         <ViewOptionsPopover
           markdownUrl={props.markdownUrl}
-          githubUrl={`https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/docs/content/docs/${encodeURI(props.path)}`}
+          githubUrl={`https://github.com/${GIT_CONFIG.user}/${GIT_CONFIG.repo}/blob/${GIT_CONFIG.branch}/docs/content/docs/${encodeURI(props.path)}`}
         />
       </div>
       <DocsBody>
-        <Mdx components={useMdxComponents()} />
+        <Mdx components={getMdxComponents()} />
       </DocsBody>
     </DocsPage>
   )

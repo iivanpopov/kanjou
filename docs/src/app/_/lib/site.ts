@@ -1,16 +1,8 @@
 import { createGetUrl } from "fumadocs-core/source"
 
-export const appName = "Kanjou"
-export const docsRoute = "/docs"
-export const docsImageRoute = "/og/docs"
+import { DOCS_IMAGE_ROUTE } from "../constants/site"
 
-export const gitConfig = {
-  user: "iivanpopov",
-  repo: "kanjou",
-  branch: "main",
-}
-
-const getImageUrl = createGetUrl(docsImageRoute)
+const getImageUrl = createGetUrl(DOCS_IMAGE_ROUTE)
 
 export const getPageImageUrl = (page: { slugs: string[]; locale?: string }) => {
   const segments = [...page.slugs, "image.webp"]

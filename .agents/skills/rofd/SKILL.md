@@ -1,6 +1,6 @@
 ---
 name: rofd
-description: ROFD (Route-Oriented Fractal Design) architecture decisions not enforced by `@rofd/lint`. Use when placing new code (LCA), choosing `_/` vs `modules/`, organizing `lib/` files and validation schemas, designing manual `src/api/` endpoints, breaking module cycles, or handling async errors with `toResult`.
+description: ROFD (Route-Oriented Fractal Design) architecture decisions not enforced by `@rofd/lint`. Use when placing new code (LCA), encapsulating behavior in `_/modules/`, organizing `lib/` files and validation schemas, designing manual `src/api/` endpoints, breaking module cycles, or handling async errors with `toResult`.
 ---
 
 # ROFD Core Architecture
@@ -9,20 +9,24 @@ Architectural judgment and conventions beyond what `@rofd/lint` checks automatic
 
 ## Placement (LCA) & Layer Discipline
 
-Place every new unit at the **lowest common ancestor (LCA)** required by real consumers:
+Use the directory tree under `src/app/` to find the lowest common ancestor (LCA) of the routes that use the code. Include every route directory, even when it adds no URL segment.
 
-1. 100% domain-agnostic, portable across projects → `src/common/<slice>/`.
-2. Manual HTTP endpoints & DTOs (when not fully code-generated) → `src/api/<url-path>.ts`.
-3. Single page or route branch → `src/app/<route>/_/<slice>/` (default starting point).
-4. Shared across 2+ independent route branches/roles or a cross-cutting domain → `src/modules/<domain>/`.
-5. Private code shared only among siblings inside a container without `index.ts` → `<parent>/_/`.
+1. Keep private implementation inside its component. Keep page behavior in `app/<route>/_/<slice>/`. If several routes share code and their LCA is below `app/`, place it in `<lca>/_/<slice>/`. For example, `_authorized/catalog/` and `_authorized/favorites/` share `app/_authorized/_/`. The same rule applies to `(group)/`.
+2. Apply the same placement rule at the root. Keep application wiring in `app/_/`. Use `<lca>/_/modules/<name>/` at any depth when a public API can hide related decisions that callers would otherwise have to coordinate. A single route may own a module. Shared code can stay a plain component, hook or topic file. See [module boundaries](MODULES.md).
+3. Keep manual requests and wire DTOs in `src/api/<url-path>.ts`. Generated clients stay in `gen/`.
+4. Use `src/common/<slice>/` only for portable code. Ask whether a different product could use it unchanged. Pass currency and locale to a generic formatter. Let `app/_/modules/products` choose USD and en-US for its prices.
+5. Share private code between siblings of a container without an index via `<parent>/_/`.
 
 - Check ancestor slices up to `app/_/` and `common/` before creating a new unit.
 - Nest a child component used solely by one parent inside `<parent>/components/` (turning the parent into a folder with `index.ts`).
-- Keep `common/` lean: consolidate tightly coupled helpers into one encapsulated submodule with `index.ts`, or promote them to `modules/` once domain logic enters.
+- If a portable helper acquires domain logic, move that logic to its closest consumer or existing domain owner.
 - Co-locate domain types beside their source of truth (`lib/`, `constants/`, component files); reserve `common/types/` strictly for ambient `.d.ts` and generic TS utility types.
 - Co-locate unit tests (`*.test.*`) beside source files (promoting single-file units into folders); place E2E/browser tests in root `test/`.
 - Never hand-edit `gen/`; update generator schemas/configs instead.
+
+### Reviewing nested components
+
+At the third nested `components/`, check whether the child has its own workflow, validation, cache updates, or consumers outside the parent. Keep a purely visual child local. Move shared route UI to the nearest ancestor slice. A category selector can stay inside a product form even when it has a hook. Depth alone never justifies a new module. This is a review prompt with no maximum depth.
 
 ### When to Use `_/`
 
@@ -30,11 +34,27 @@ Use `_/` inside containers that expose no `index.ts`:
 
 - `common/components/_/` — private UI-kit internals
 - `api/_/` — private HTTP transport
-- `modules/<family>/_/` — private core shared across transit-family entries
-- `app/_/` — app-wide infrastructure (query client, overlays, shell)
+- `app/<route>/_/modules/<family>/_/` — private core shared across transit-family entries
+- `app/_/` — app-wide modules and infrastructure (query client, overlays, shell)
 - `app/<route>/_/` — route- or branch-local code
 
+Files directly under `src/` may import app infrastructure from `app/_/` without configuration. Route internals and private code in other layers stay scoped to their owner.
+
 Omit `_/` inside encapsulated units that already expose an `index.ts`.
+
+## Constants & Slice Ownership
+
+Every declaration follows one rule: keep it private in its only consumer; once exported, move it to the matching slice at the LCA of its consumers. Composition containers (such as app shells and overlay mounts) only import and render domain units from their LCA rather than absorbing them.
+
+| Right-hand side of `=`                                                                                                             | Category         | Naming                                                        | Export slice  |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------- | ------------- |
+| Literal data (primitive, array, object, regex, static view-map)                                                                    | Constant         | `SCREAMING_SNAKE_CASE`                                        | `constants/`  |
+| `as const` string enum object + same-named `type`                                                                                  | Enum             | `PascalCase`                                                  | `constants/`  |
+| Returns JSX (or component wrapper / compound namespace)                                                                            | Component        | `PascalCase`                                                  | `components/` |
+| `use*` hook function                                                                                                               | Hook             | `useCamelCase`                                                | `hooks/`      |
+| Functions, classes, `new` instances, factories (`queryClient`, `source`), Valibot schemas (`*Schema`), React contexts (`*Context`) | Logic / Instance | `camelCase` (`PascalCase` for classes, `*Schema`, `*Context`) | `lib/`        |
+
+Global stylesheets belong in `src/assets/styles/`. Keep static values like `APP_NAME`, `DOCS_ROUTE`, and `GIT_CONFIG` together in `constants/site.ts`, and import them into `lib/site.ts` for URL builders and other functions.
 
 ## Topic-Based `lib/`, Schemas, and `toResult`
 
@@ -67,4 +87,4 @@ Keep domain logic decoupled from display formatting and i18n:
 
 ## Completion Check
 
-Verify every created or moved unit sits at its LCA without ancestor duplicates, uses `_/` only where no `index.ts` exists, keeps `lib/` topic-focused, exports minimally, and follows `API.md` / `MODULES.md` where applicable.
+For each module, identify its consumers, check its location against their LCA and name the decision its public API hides. Verify each unit has a clear owner and the narrowest useful visibility without ancestor duplicates, uses `_/` only where no `index.ts` exists, keeps `lib/` topic-focused, exports minimally, and follows `API.md` / `MODULES.md` where applicable.

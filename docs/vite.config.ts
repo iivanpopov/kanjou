@@ -9,17 +9,17 @@ import { nitro } from "nitro/vite"
 import { defineConfig, runnerImport } from "vite"
 
 import type * as SourceModule from "./src/app/_/lib/source.ts"
-import { docsRoute, getPageImageUrl } from "./src/app/_/lib/site.ts"
+import { DOCS_ROUTE, SEARCH_ROUTE } from "./src/app/_/constants/site.ts"
+import { getPageImageUrl } from "./src/app/_/lib/site.ts"
 
-const getDocsUrl = createGetUrl(docsRoute)
+const getDocsUrl = createGetUrl(DOCS_ROUTE)
 
 // WHY: TanStack Start prerenders responses as text, which breaks images, and requests files with a trailing slash
 const docsPages: Array<{ path: string; prerender?: { outputPath?: string } }> = [
   { path: "/" },
-  { path: "/api/search" },
   { path: "/404", prerender: { outputPath: "/404.html" } },
 ]
-const nitroRoutes: string[] = []
+const nitroRoutes: string[] = [SEARCH_ROUTE]
 
 for await (const entry of glob("**/*.{md,mdx}", { cwd: "content/docs" })) {
   const slugs = getSlugs(entry)

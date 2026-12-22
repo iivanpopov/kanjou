@@ -7,7 +7,7 @@ const server = createFromSource(source, {
   language: "english",
 })
 
-export const Route = createFileRoute("/api/search")({
+export const Route = createFileRoute("/search.json")({
   server: {
     handlers: {
       GET: () => server.staticGET(),

@@ -6,5 +6,3 @@ export const getMdxComponents = (components?: MDXComponents) =>
     ...defaultMdxComponents,
     ...components,
   }) satisfies MDXComponents
-
-export const useMdxComponents = getMdxComponents

@@ -1,12 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { HomeLayout } from "fumadocs-ui/layouts/home"
 
+import { APP_NAME } from "#app/_/constants/site"
 import { baseOptions } from "#app/_/lib/base-options"
 
 const Home = () => (
   <HomeLayout {...baseOptions()}>
     <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-      <h1 className="text-2xl font-semibold">Kanjou</h1>
+      <h1 className="text-2xl font-semibold">{APP_NAME}</h1>
       <p className="text-fd-muted-foreground">
         Internationalization for React powered by MessageFormat 2.
       </p>

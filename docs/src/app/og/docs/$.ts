@@ -3,7 +3,7 @@ import { generateOGImage } from "fumadocs-ui/og/takumi"
 import { createElement } from "react"
 
 import { Logo } from "#app/_/components/logo"
-import { appName } from "#app/_/lib/site"
+import { APP_NAME } from "#app/_/constants/site"
 import { source } from "#app/_/lib/source"
 
 export const Route = createFileRoute("/og/docs/$")({
@@ -17,7 +17,7 @@ export const Route = createFileRoute("/og/docs/$")({
         return generateOGImage({
           title: page.data.title,
           description: page.data.description,
-          site: appName,
+          site: APP_NAME,
           icon: createElement(Logo, { width: 32, height: 32, style: { color: "#fafafa" } }),
           primaryColor: "rgba(255, 255, 255, 0.14)",
           primaryTextColor: "#fafafa",

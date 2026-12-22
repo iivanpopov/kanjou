@@ -3,8 +3,9 @@ import { RootProvider } from "fumadocs-ui/provider/tanstack"
 
 import { NotFound } from "#app/_/components/not-found"
 import { DocsSearchDialog } from "#app/_/components/search-dialog"
+import { APP_NAME } from "#app/_/constants/site"
 
-import css from "#assets/app.css?url"
+import css from "#assets/styles/app.css?url"
 
 const RootComponent = () => (
   <html suppressHydrationWarning>
@@ -25,7 +26,7 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Kanjou" },
+      { title: APP_NAME },
     ],
     links: [
       { rel: "stylesheet", href: css },
