@@ -1,18 +1,8 @@
+extends:
+  - node_modules/@iivanpopov/lefthook/vp.yml
+  - node_modules/@iivanpopov/lefthook/commit-emoji.yml
+
 pre-commit:
-  piped: true
   jobs:
-    - name: fmt
-      run: vp fmt --no-error-on-unmatched-pattern {staged_files}
-      stage_fixed: true
-
-    - name: lint
-      run: vp lint --fix --no-error-on-unmatched-pattern {staged_files}
-      stage_fixed: true
-
     - name: build
       run: vp run --cache --filter "./packages/*" build
-
-prepare-commit-msg:
-  commands:
-    prepare:
-      run: node ./scripts/prepare-commit-msg.ts {1}

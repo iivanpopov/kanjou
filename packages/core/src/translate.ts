@@ -1,7 +1,6 @@
-import type { Format, FormatterFunction, Namespace, Node } from './contract'
-
-import { NodeKind } from './contract'
-import { KanjouError } from './error'
+import type { Format, FormatterFunction, Namespace, Node } from "./contract"
+import { NodeKind } from "./contract"
+import { KanjouError } from "./error"
 
 export const translate = (
   namespaces: Map<number, Namespace>,
@@ -15,7 +14,7 @@ export const translate = (
   if (!namespace) throw new KanjouError(`Namespace ${ns} does not exist`)
 
   const message = namespace[1][key & 0xffff]
-  if (typeof message === 'string') return message
+  if (typeof message === "string") return message
 
   return evaluate(message, namespace[0], locale, functions, vars)
 }
@@ -27,12 +26,12 @@ const evaluate = (
   functions: FormatterFunction[],
   vars?: Record<string, any>,
 ) => {
-  let translated = ''
+  let translated = ""
 
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
 
-    if (typeof node === 'string') {
+    if (typeof node === "string") {
       translated += node
     } else if (node[0] === NodeKind.Variable) {
       translated += vars?.[node[1]]
@@ -46,7 +45,7 @@ const evaluate = (
 
       for (let j = 0; j < selectors.length; j++) {
         const selector = selectors[j]
-        const isString = typeof selector === 'string'
+        const isString = typeof selector === "string"
         const raw = vars?.[isString ? selector : selector[0]]
 
         if (raw === undefined) {
@@ -63,7 +62,7 @@ const evaluate = (
 
         for (; k < keys.length; k++) {
           const key = keys[k]
-          if (key !== '*' && key !== values[k * 2] && key !== values[k * 2 + 1]) break
+          if (key !== "*" && key !== values[k * 2] && key !== values[k * 2 + 1]) break
         }
 
         if (k === keys.length) {
