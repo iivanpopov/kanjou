@@ -1,3 +1,0 @@
----
-name: TanStack Start
----
