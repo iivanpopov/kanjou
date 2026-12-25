@@ -45,7 +45,7 @@ it("Should translate message with variable formatters", () => {
 
 it("Should translate message with 2-key selector", () => {
   const plural = vi.fn<FormatterFunction>((locale, value, options) =>
-    new Intl.PluralRules(locale, options).select(value),
+    new Intl.PluralRules(locale, options).select(Number(value)),
   )
   const options = { type: "cardinal" }
   const namespaces = createNamespaces(

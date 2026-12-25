@@ -40,7 +40,8 @@ export const ThemeToggle = () => {
       })
     })
 
-    void transition.ready.then(() => {
+    const animateTransition = async () => {
+      await transition.ready
       document.documentElement.animate(
         {
           clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`],
@@ -51,7 +52,9 @@ export const ThemeToggle = () => {
           pseudoElement: "::view-transition-new(root)",
         },
       )
-    })
+    }
+
+    void animateTransition()
   }
 
   return (

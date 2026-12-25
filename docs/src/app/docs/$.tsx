@@ -10,7 +10,7 @@ import { DocContent } from "#app/docs/_/components/doc-content"
 const loadPage = createServerFn({ method: "GET" })
   .validator((slugs: string[]) => slugs)
   .middleware([staticFunctionMiddleware])
-  .handler(async ({ data: slugs }) => {
+  .handler(({ data: slugs }) => {
     const page = source.getPage(slugs)
     if (!page) throw notFound()
 

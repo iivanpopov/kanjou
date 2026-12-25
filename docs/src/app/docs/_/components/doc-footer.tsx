@@ -2,7 +2,7 @@
 
 import type { FooterProps } from "fumadocs-ui/layouts/notebook/page"
 import { usePathname } from "fumadocs-core/framework"
-import Link from "fumadocs-core/link"
+import { Link } from "fumadocs-core/link"
 import { buttonVariants } from "fumadocs-ui/components/ui/button"
 import { useFooterItems } from "fumadocs-ui/utils/use-footer-items"
 import { useMemo } from "react"

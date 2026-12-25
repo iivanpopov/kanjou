@@ -27,13 +27,11 @@ for await (const entry of glob("**/*.{md,mdx}", { cwd: "content/docs" })) {
   nitroRoutes.push(getPageImageUrl({ slugs }).url)
 }
 
-const { docsLlms } = (
-  await runnerImport<typeof SourceModule>("./src/app/_/lib/source.ts", {
-    plugins: [fumadocsMdx()],
-    resolve: { tsconfigPaths: true },
-  })
-).module
-nitroRoutes.push(...(await docsLlms.files()))
+const sourceModule = await runnerImport<typeof SourceModule>("./src/app/_/lib/source.ts", {
+  plugins: [fumadocsMdx()],
+  resolve: { tsconfigPaths: true },
+})
+nitroRoutes.push(...(await sourceModule.module.docsLlms.files()))
 
 export default defineConfig({
   server: {

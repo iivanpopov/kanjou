@@ -133,8 +133,10 @@ export const DitherBackdrop = () => {
     const devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2)
 
     const resize = () => {
-      const width = canvas.clientWidth || canvas.parentElement?.clientWidth || window.innerWidth
-      const height = canvas.clientHeight || canvas.parentElement?.clientHeight || window.innerHeight
+      const parentWidth = canvas.parentElement?.clientWidth ?? 0
+      const parentHeight = canvas.parentElement?.clientHeight ?? 0
+      const width = canvas.clientWidth || parentWidth || window.innerWidth
+      const height = canvas.clientHeight || parentHeight || window.innerHeight
       canvas.width = Math.floor(width * devicePixelRatio)
       canvas.height = Math.floor(height * devicePixelRatio)
       gl.viewport(0, 0, canvas.width, canvas.height)

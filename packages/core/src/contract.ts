@@ -19,12 +19,12 @@ export type SelectorNode = [
 
 export type Node = string | VariableNode | FormatNode | SelectorNode
 export type Message = string | Node[]
-export type Format = [fnIndex: number, options?: Record<string, any>]
+export type Format = [fnIndex: number, options?: Record<string, unknown>]
 
 export type Namespace = [formats: Format[], messages: Message[]]
 
 export type FormatterFunction = (
   locale: string,
-  value: any,
-  options?: Record<string, any>,
+  value: unknown,
+  options?: Record<string, unknown>,
 ) => string

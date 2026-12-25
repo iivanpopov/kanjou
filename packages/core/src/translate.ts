@@ -2,18 +2,22 @@ import type { Format, FormatterFunction, Namespace, Node } from "./contract"
 import { NodeKind } from "./contract"
 import { KanjouError } from "./error"
 
+const MESSAGE_INDEX_MASK = (1 << 16) - 1
+
+const toStringValue = (value: unknown) => String(value)
+
 export const translate = (
   namespaces: Map<number, Namespace>,
   key: number,
   locale: string,
   functions: FormatterFunction[],
-  vars?: Record<string, any>,
+  vars?: Record<string, unknown>,
 ) => {
   const ns = key >>> 16
   const namespace = namespaces.get(ns)
   if (!namespace) throw new KanjouError(`Namespace ${ns} does not exist`)
 
-  const message = namespace[1][key & 0xffff]
+  const message = namespace[1][key & MESSAGE_INDEX_MASK]
   if (typeof message === "string") return message
 
   return evaluate(message, namespace[0], locale, functions, vars)
@@ -24,7 +28,7 @@ const evaluate = (
   formats: Format[],
   locale: string,
   functions: FormatterFunction[],
-  vars?: Record<string, any>,
+  vars?: Record<string, unknown>,
 ) => {
   let translated = ""
 
@@ -34,14 +38,14 @@ const evaluate = (
     if (typeof node === "string") {
       translated += node
     } else if (node[0] === NodeKind.Variable) {
-      translated += vars?.[node[1]]
+      translated += String(vars?.[node[1]])
     } else if (node[0] === NodeKind.Format) {
       const format = formats[node[2]]
       translated += functions[format[0]](locale, vars?.[node[1]], format[1])
     } else if (node[0] === NodeKind.Selector) {
       const selectors = node[1]
       const variants = node[2]
-      const values: (string | undefined)[] = []
+      const values: Array<string | undefined> = []
 
       for (let j = 0; j < selectors.length; j++) {
         const selector = selectors[j]
@@ -52,7 +56,7 @@ const evaluate = (
           values.push(undefined, undefined)
         } else {
           const format = isString ? undefined : formats[selector[1]]
-          values.push(String(raw), format && functions[format[0]](locale, raw, format[1]))
+          values.push(toStringValue(raw), format && functions[format[0]](locale, raw, format[1]))
         }
       }
 
