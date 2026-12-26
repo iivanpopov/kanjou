@@ -14,6 +14,7 @@
   },
   "scripts": {
     "build": "vp pack",
+    "test": "vp test run",
     "prepublishOnly": "pnpm build"
   }
 }
