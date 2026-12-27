@@ -1,3 +1,6 @@
+import { chmodSync, rmSync } from "node:fs"
+import { resolve } from "node:path"
+
 import { catalog } from "@iivanpopov/guidance"
 
 const guidance = import.meta.resolve("@iivanpopov/guidance")
@@ -10,10 +13,22 @@ const licenses = await Promise.all([
 
 const assets = { catalog: catalog(), licenses: licenses.join("\n") }
 
-await Bun.build({
+rmSync("dist", { recursive: true, force: true })
+
+const result = await Bun.build({
   entrypoints: ["./src/kanjou.ts"],
   files: {
-    "./src/assets.js": `export default ${JSON.stringify(assets)}\n`,
+    [resolve("./src/assets.js")]: `export default ${JSON.stringify(assets)}\n`,
   },
-  compile: { outfile: "dist/kanjou", aot: true, trim: true, functionSource: false },
+  outdir: "dist",
+  target: "node",
+  format: "esm",
+  minify: true,
+  banner: "#!/usr/bin/env node",
 })
+
+if (!result.success) {
+  throw new AggregateError(result.logs, "Failed to build @kanjou/cli")
+}
+
+chmodSync("dist/kanjou.js", 0o755)

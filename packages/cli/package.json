@@ -5,11 +5,10 @@
   "author": "Ivan Popov <iivanpopov@proton.me>",
   "repository": "git+https://github.com/iivanpopov/kanjou.git",
   "bin": {
-    "kanjou": "./dist/kanjou"
+    "kanjou": "./dist/kanjou.js"
   },
   "files": [
-    "dist/kanjou",
-    "dist/kanjou.exe"
+    "dist/kanjou.js"
   ],
   "type": "module",
   "scripts": {

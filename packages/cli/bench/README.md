@@ -1,14 +1,14 @@
 # CLI startup benchmark
 
 Run `pnpm --filter @kanjou/cli bench` from the workspace root.
-This command builds the standalone Bun executable and runs [the Vitest benchmark](../test/cli.bench.ts) with Vite+.
+This command builds the CLI bundle and runs [the Vitest benchmark](../test/cli.bench.ts) with Vite+.
 
-Each sample starts a new process, runs `kanjou --help`, and reads its output.
-The measurement includes process startup and excludes compilation.
+Each sample starts a new Node.js process, runs `kanjou --help`, and reads its output.
+The measurement includes process startup and excludes bundling.
 Compare the mean and p99 latency in milliseconds with [the saved baseline](help.json).
-Use the same machine and Bun version for both runs.
+Use the same machine and Node.js version for both runs.
 
-To check the size of the executable on Linux, run `stat -c %s packages/cli/dist/kanjou` after the build.
+To check the size of the bundle, run `stat -c %s packages/cli/dist/kanjou.js` after the build.
 
 ## Update the baseline
 
