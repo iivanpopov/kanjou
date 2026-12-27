@@ -4,16 +4,21 @@
   "license": "ISC",
   "author": "Ivan Popov <iivanpopov@proton.me>",
   "repository": "git+https://github.com/iivanpopov/kanjou.git",
+  "bin": {
+    "kanjou": "./dist/kanjou"
+  },
   "files": [
-    "dist"
+    "dist/kanjou",
+    "dist/kanjou.exe"
   ],
   "type": "module",
-  "exports": {
-    "types": "./dist/index.d.mts",
-    "import": "./dist/index.mjs"
-  },
   "scripts": {
-    "build": "vp pack",
-    "prepublishOnly": "pnpm build"
+    "bench": "pnpm build && vp test bench --run --reporter=verbose",
+    "build": "bun scripts/build.mjs",
+    "prepublishOnly": "pnpm build",
+    "test": "pnpm build && vp test run"
+  },
+  "devDependencies": {
+    "@iivanpopov/guidance": "^0.1.0"
   }
 }

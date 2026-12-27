@@ -130,7 +130,11 @@ importers:
         specifier: ^8.4.1
         version: 8.4.5(@types/node@26.6.7)(esbuild@0.27.7)(jiti@2.7.0)(terser@5.51.2)(yaml@2.9.1)
 
-  packages/cli: {}
+  packages/cli:
+    devDependencies:
+      '@iivanpopov/guidance':
+        specifier: ^0.1.0
+        version: 0.1.0
 
   packages/core: {}
 
@@ -608,6 +612,10 @@ packages:
     peerDependenciesMeta:
       '@oxc-project/types':
         optional: true
+
+  '@iivanpopov/guidance@0.1.0':
+    resolution: {integrity: sha512-q9N4jrLWAmSwIJECJM5bCAhTjVdUq0RKWMIEtJ2HwINypknZ4NVXwoRiWCO8YFwkMbB3o2r4KwwtviLvhEyMGg==}
+    engines: {bun: '>=1.5.0'}
 
   '@iivanpopov/lefthook@0.1.0':
     resolution: {integrity: sha512-1kBJp9QiGG85Oa6LnL27ZeE88PgPS75GTS7DtGKVyBgmhseQgpzHEYAoH4KooG4r+IxiC4VX/uxozk4PZeQqLg==}
@@ -3983,6 +3991,8 @@ snapshots:
   '@fumari/oxc-wasm@0.1.0(@oxc-project/types@0.163.0)':
     optionalDependencies:
       '@oxc-project/types': 0.163.0
+
+  '@iivanpopov/guidance@0.1.0': {}
 
   '@iivanpopov/lefthook@0.1.0(lefthook@2.2.2)':
     optionalDependencies:
