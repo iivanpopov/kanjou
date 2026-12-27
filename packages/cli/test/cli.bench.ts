@@ -6,7 +6,7 @@ import { run } from "./standalone"
 
 const options = { warmupTime: 500, time: 2000, iterations: 100 }
 
-const cases = [{ name: "help", args: ["--help"], expected: "Usage: kanjou" }]
+const cases = [{ name: "help", args: ["--help"], expected: "kanjou" }]
 
 for (const { name, args, expected } of cases) {
   it(`kanjou ${args.join(" ")}`, async ({ bench }) => {

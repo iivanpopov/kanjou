@@ -19,6 +19,7 @@
     "test": "pnpm build && vp test run"
   },
   "devDependencies": {
-    "@iivanpopov/guidance": "^0.1.0"
+    "@iivanpopov/guidance": "^0.2.0",
+    "citty": "^0.2.2"
   }
 }

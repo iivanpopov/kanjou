@@ -1,9 +1,11 @@
 import { catalog } from "@iivanpopov/guidance"
 
 const guidance = import.meta.resolve("@iivanpopov/guidance")
+const citty = import.meta.resolve("citty")
 const licenses = await Promise.all([
   Bun.file(new URL("../NOTICE", guidance)).text(),
   Bun.file(new URL("../LICENSE", guidance)).text(),
+  Bun.file(new URL("../LICENSE", citty)).text(),
 ])
 
 const assets = { catalog: catalog(), licenses: licenses.join("\n") }

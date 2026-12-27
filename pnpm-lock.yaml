@@ -133,8 +133,11 @@ importers:
   packages/cli:
     devDependencies:
       '@iivanpopov/guidance':
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.2.0
+        version: 0.2.0
+      citty:
+        specifier: ^0.2.2
+        version: 0.2.2
 
   packages/core: {}
 
@@ -613,8 +616,8 @@ packages:
       '@oxc-project/types':
         optional: true
 
-  '@iivanpopov/guidance@0.1.0':
-    resolution: {integrity: sha512-q9N4jrLWAmSwIJECJM5bCAhTjVdUq0RKWMIEtJ2HwINypknZ4NVXwoRiWCO8YFwkMbB3o2r4KwwtviLvhEyMGg==}
+  '@iivanpopov/guidance@0.2.0':
+    resolution: {integrity: sha512-zS8H3BzDhBN8DphbX0fKiT/QReCaiCDfo1rPmhJFZatJHfjwZxqYCGBAoZMdhCElcUZbFaUFwzwJUvyYvDIqxw==}
     engines: {bun: '>=1.5.0'}
 
   '@iivanpopov/lefthook@0.1.0':
@@ -2155,6 +2158,9 @@ packages:
   chokidar@5.0.0:
     resolution: {integrity: sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw==}
     engines: {node: '>= 20.19.0'}
+
+  citty@0.2.2:
+    resolution: {integrity: sha512-+6vJA3L98yv+IdfKGZHBNiGW5KHn22e/JwID0Strsz8h4S/csAu/OuICwxrg44k5MRiZHWIo8XXuJgQTriRP4w==}
 
   class-variance-authority@0.7.1:
     resolution: {integrity: sha512-Ka+9Trutv7G8M6WT6SeiRWz792K5qEqIGEGzXKhAE6xOWAY6pPH8U+9IY3oCMv6kqTmLsv7Xh/2w2RigkePMsg==}
@@ -3992,7 +3998,7 @@ snapshots:
     optionalDependencies:
       '@oxc-project/types': 0.163.0
 
-  '@iivanpopov/guidance@0.1.0': {}
+  '@iivanpopov/guidance@0.2.0': {}
 
   '@iivanpopov/lefthook@0.1.0(lefthook@2.2.2)':
     optionalDependencies:
@@ -5157,6 +5163,8 @@ snapshots:
   chokidar@5.0.0:
     dependencies:
       readdirp: 5.1.1
+
+  citty@0.2.2: {}
 
   class-variance-authority@0.7.1:
     dependencies:
