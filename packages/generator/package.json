@@ -1,6 +1,6 @@
 {
   "name": "@kanjou/generator",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "ISC",
   "author": "Ivan Popov <iivanpopov@proton.me>",
   "repository": "git+https://github.com/iivanpopov/kanjou.git",
@@ -14,6 +14,7 @@
   },
   "scripts": {
     "build": "vp pack",
+    "test": "vp test run",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {

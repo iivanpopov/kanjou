@@ -1,7 +1,7 @@
 export class LRUCache<Key = string, Value = unknown> extends Map<Key, Value> {
   get(key: Key): Value | undefined {
+    if (!super.has(key)) return undefined
     const value = super.get(key) as Value
-    if (!value) return undefined
     super.delete(key)
     super.set(key, value)
     return value

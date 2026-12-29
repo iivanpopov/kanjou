@@ -4,8 +4,6 @@ import { KanjouError } from "./error"
 
 const MESSAGE_INDEX_MASK = (1 << 16) - 1
 
-const toStringValue = (value: unknown) => String(value)
-
 export const translate = (
   namespaces: Map<number, Namespace>,
   key: number,
@@ -56,7 +54,8 @@ const evaluate = (
           values.push(undefined, undefined)
         } else {
           const format = isString ? undefined : formats[selector[1]]
-          values.push(toStringValue(raw), format && functions[format[0]](locale, raw, format[1]))
+          // oxlint-disable-next-line typescript/no-base-to-string -- selector keys match stringified runtime values
+          values.push(String(raw), format && functions[format[0]](locale, raw, format[1]))
         }
       }
 

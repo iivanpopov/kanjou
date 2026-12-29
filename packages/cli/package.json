@@ -1,6 +1,6 @@
 {
   "name": "@kanjou/cli",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "ISC",
   "author": "Ivan Popov <iivanpopov@proton.me>",
   "repository": "git+https://github.com/iivanpopov/kanjou.git",
@@ -12,13 +12,13 @@
   ],
   "type": "module",
   "scripts": {
-    "bench": "pnpm build && vp test bench --run --reporter=verbose",
+    "bench": "pnpm build && bun bench/run.ts",
     "build": "bun scripts/build.mjs",
     "prepublishOnly": "pnpm build",
     "test": "pnpm build && vp test run"
   },
   "devDependencies": {
-    "@iivanpopov/guidance": "^0.2.0",
+    "@iivanpopov/guidance": "^0.5.0",
     "citty": "^0.2.2"
   }
 }
