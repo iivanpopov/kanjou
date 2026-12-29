@@ -1,40 +1,24 @@
 {
   "name": "@kanjou/cli",
-  "version": "0.7.0",
-  "private": false,
+  "version": "0.8.0",
   "license": "ISC",
   "author": "Ivan Popov <iivanpopov@proton.me>",
   "repository": "git+https://github.com/iivanpopov/kanjou.git",
   "bin": {
-    "kanjou": "./dist/cli.mjs"
+    "kanjou": "./dist/kanjou.js"
   },
   "files": [
-    "dist",
-    "README.md",
-    "LICENSE"
+    "dist/kanjou.js"
   ],
   "type": "module",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.mts",
-      "import": "./dist/index.mjs"
-    }
-  },
   "scripts": {
-    "build": "tsdown",
-    "prepublishOnly": "pnpm build"
-  },
-  "dependencies": {
-    "@kanjou/generator": "workspace:*",
-    "cac": "^7.0.0",
-    "consola": "^3.4.2",
-    "jsonc-parser": "^3.3.1",
-    "typescript": "catalog:tooling"
+    "bench": "pnpm build && bun bench/run.ts",
+    "build": "bun scripts/build.mjs",
+    "prepublishOnly": "pnpm build",
+    "test": "pnpm build && vp test run"
   },
   "devDependencies": {
-    "tsdown": "catalog:tooling"
-  },
-  "engines": {
-    "node": ">=20"
+    "@iivanpopov/guidance": "^0.5.0",
+    "citty": "^0.2.2"
   }
 }

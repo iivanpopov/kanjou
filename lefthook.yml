@@ -1,26 +1,8 @@
-output:
-  - meta
-  - summary
-  - success
-  - failure
-  - execution_out
-  - skips
+extends:
+  - node_modules/@iivanpopov/lefthook/vp.yml
+  - node_modules/@iivanpopov/lefthook/commit-emoji.yml
 
 pre-commit:
-  piped: true
   jobs:
-    - name: fmt
-      run: pnpm oxfmt --no-error-on-unmatched-pattern {staged_files}
-      stage_fixed: true
-
-    - name: lint
-      run: pnpm oxlint --fix --no-error-on-unmatched-pattern {staged_files}
-      stage_fixed: true
-
     - name: build
-      run: pnpm --filter "./packages/*" --reporter=append-only build
-
-prepare-commit-msg:
-  commands:
-    prepare:
-      run: node ./scripts/prepare-commit-msg.ts {1}
+      run: vp run --cache --filter "./packages/*" build

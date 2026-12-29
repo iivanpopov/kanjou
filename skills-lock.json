@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "rofd": {
+      "commit": "b0f60f163ca678e7fd034097729e1b98f1bb307a",
+      "computedHash": "034f2e86c5a51828b143bd789060f74a4568ae49665230c680935cf78f167c95",
+      "skillPath": "skills/rofd/SKILL.md",
+      "source": "iivanpopov/rofd",
+      "sourceType": "github"
+    },
+    "rofd-react": {
+      "commit": "b0f60f163ca678e7fd034097729e1b98f1bb307a",
+      "computedHash": "583f4b3e13a7ff3b36ee0d8a627d4b1ebf146b9cec253798d3b6e743481bb25f",
+      "skillPath": "skills/rofd-react/SKILL.md",
+      "source": "iivanpopov/rofd",
+      "sourceType": "github"
+    },
+    "rofd-styles": {
+      "commit": "b0f60f163ca678e7fd034097729e1b98f1bb307a",
+      "computedHash": "0d894815c26ec5577a44ce4bb2e78e1c90af5984a100142340ab97345e522153",
+      "skillPath": "skills/rofd-styles/SKILL.md",
+      "source": "iivanpopov/rofd",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

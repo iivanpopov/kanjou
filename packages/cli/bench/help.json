@@ -1,0 +1,17 @@
+{
+  "runs": 7,
+  "runtimes": {
+    "node": {
+      "medianMs": 30.7,
+      "p95Ms": 33.2,
+      "minMs": 27.1,
+      "maxMs": 33.2
+    },
+    "bun": {
+      "medianMs": 11.3,
+      "p95Ms": 13,
+      "minMs": 10,
+      "maxMs": 13
+    }
+  }
+}

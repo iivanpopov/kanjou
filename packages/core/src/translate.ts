@@ -1,123 +1,80 @@
-import type { TranslateCache } from './cache'
-import type {
-  DateLike,
-  Duration,
-  FormatDateTimeOptions,
-  FormatDisplayNameOptions,
-  FormatDurationOptions,
-  FormatListOptions,
-  FormatNumberOptions,
-  FormatPluralOptions,
-  FormatRelativeTimeOptions,
-  InferPartsType,
-  ListLike,
-  Locale,
-  Message,
-  MessageFormatOptions,
-  MessageId,
-  MessagePart,
-  MessageValues,
-  NumberLike,
-  PluralRule,
-  Unit,
-} from './types'
+import type { Format, FormatterFunction, Namespace, Node } from "./contract"
+import { NodeKind } from "./contract"
+import { KanjouError } from "./error"
 
-import { getSharedTranslateCache } from './cache'
-import {
-  formatDateTime,
-  formatDisplayName,
-  formatDuration,
-  formatList,
-  formatMessage,
-  formatMessageParts,
-  formatNumber,
-  formatPlural,
-  formatRelativeTime,
-} from './formatters'
+const MESSAGE_INDEX_MASK = (1 << 16) - 1
 
-export interface CreateTranslateOptions {
-  locale: Locale
-  messages: Readonly<Record<string, Message>>
-  cache?: TranslateCache | undefined
-  options?: MessageFormatOptions | undefined
+export const translate = (
+  namespaces: Map<number, Namespace>,
+  key: number,
+  locale: string,
+  functions: FormatterFunction[],
+  vars?: Record<string, unknown>,
+) => {
+  const ns = key >>> 16
+  const namespace = namespaces.get(ns)
+  if (!namespace) throw new KanjouError(`Namespace ${ns} does not exist`)
+
+  const message = namespace[1][key & MESSAGE_INDEX_MASK]
+  if (typeof message === "string") return message
+
+  return evaluate(message, namespace[0], locale, functions, vars)
 }
 
-export interface TranslateParts {
-  <Id extends MessageId>(id: Id, values?: MessageValues<Id>): MessagePart<InferPartsType<Id>>[]
-  unsafe: (id?: string, values?: Record<string, any>) => MessagePart<any>[]
-}
+const evaluate = (
+  nodes: Node[],
+  formats: Format[],
+  locale: string,
+  functions: FormatterFunction[],
+  vars?: Record<string, unknown>,
+) => {
+  let translated = ""
 
-export interface Translate {
-  <Id extends MessageId>(id: Id, values?: MessageValues<Id>): string
-  unsafe: (id?: string, values?: Record<string, any>) => string
-  parts: TranslateParts
-  number: (number: NumberLike, options?: FormatNumberOptions) => string
-  date: (date: DateLike, options?: FormatDateTimeOptions) => string
-  plural: (number: number, options?: FormatPluralOptions) => PluralRule
-  list: (list: ListLike, options?: FormatListOptions) => string
-  relative: (value: number, unit: Unit, options?: FormatRelativeTimeOptions) => string
-  duration: (duration: Duration, options?: FormatDurationOptions) => string
-  display: (code: string, options: FormatDisplayNameOptions) => string | undefined
-  locale: Locale
-  messages: Readonly<Record<string, Message>>
-}
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]
 
-export function createTranslate({
-  locale,
-  messages,
-  cache,
-  options,
-}: CreateTranslateOptions): Translate {
-  const resolvedCache = cache ?? getSharedTranslateCache()
+    if (typeof node === "string") {
+      translated += node
+    } else if (node[0] === NodeKind.Variable) {
+      translated += String(vars?.[node[1]])
+    } else if (node[0] === NodeKind.Format) {
+      const format = formats[node[2]]
+      translated += functions[format[0]](locale, vars?.[node[1]], format[1])
+    } else if (node[0] === NodeKind.Selector) {
+      const selectors = node[1]
+      const variants = node[2]
+      const values: Array<string | undefined> = []
 
-  const parts: TranslateParts = Object.assign(
-    <Id extends MessageId>(id: Id, values?: MessageValues<Id>) =>
-      formatMessageParts({ cache: resolvedCache.message, locale, messages, id, values, options }),
-    {
-      unsafe: (id?: string, values?: Record<string, any>) =>
-        formatMessageParts({
-          cache: resolvedCache.message,
-          locale,
-          messages,
-          id: id ?? '',
-          values,
-          options,
-        }),
-    },
-  )
+      for (let j = 0; j < selectors.length; j++) {
+        const selector = selectors[j]
+        const isString = typeof selector === "string"
+        const raw = vars?.[isString ? selector : selector[0]]
 
-  const translate: Translate = Object.assign(
-    <Id extends MessageId>(id: Id, values?: MessageValues<Id>) =>
-      formatMessage({ cache: resolvedCache.message, locale, messages, id, values, options }),
-    {
-      unsafe: (id?: string, values?: Record<string, any>) =>
-        formatMessage({
-          cache: resolvedCache.message,
-          locale,
-          messages,
-          id: id ?? '',
-          values,
-          options,
-        }),
-      parts,
-      number: (number: NumberLike, options?: FormatNumberOptions) =>
-        formatNumber(resolvedCache.number, locale, number, options),
-      date: (date: DateLike, options?: FormatDateTimeOptions) =>
-        formatDateTime(resolvedCache.dateTime, locale, date, options),
-      plural: (number: number, options?: FormatPluralOptions) =>
-        formatPlural(resolvedCache.plural, locale, number, options),
-      list: (list: ListLike, options?: FormatListOptions) =>
-        formatList(resolvedCache.list, locale, list, options),
-      relative: (value: number, unit: Unit, options?: FormatRelativeTimeOptions) =>
-        formatRelativeTime({ cache: resolvedCache.relative, locale, value, unit, options }),
-      duration: (duration: Duration, options?: FormatDurationOptions) =>
-        formatDuration(resolvedCache.duration, locale, duration, options),
-      display: (code: string, options: FormatDisplayNameOptions) =>
-        formatDisplayName(resolvedCache.display, locale, code, options),
-      locale,
-      messages,
-    },
-  )
+        if (raw === undefined) {
+          values.push(undefined, undefined)
+        } else {
+          const format = isString ? undefined : formats[selector[1]]
+          // oxlint-disable-next-line typescript/no-base-to-string -- selector keys match stringified runtime values
+          values.push(String(raw), format && functions[format[0]](locale, raw, format[1]))
+        }
+      }
 
-  return translate
+      for (let j = 0; j < variants.length; j++) {
+        const keys = variants[j][0]
+        let k = 0
+
+        for (; k < keys.length; k++) {
+          const key = keys[k]
+          if (key !== "*" && key !== values[k * 2] && key !== values[k * 2 + 1]) break
+        }
+
+        if (k === keys.length) {
+          translated += evaluate(variants[j][1], formats, locale, functions, vars)
+          break
+        }
+      }
+    }
+  }
+
+  return translated
 }
